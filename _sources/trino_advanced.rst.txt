@@ -70,6 +70,53 @@ Use ``with_only_columns()`` to reduce data transfer and improve query performanc
    - Schema attribute: ``StateVectorsData4.lat``
    - Qualified string: ``"StateVectorsData4.lat"`` or ``"FlightsData4.estdepartureairport"``
 
+Correlated flight subqueries
+----------------------------
+
+``history()`` and ``rawdata()`` adapt correlated references to
+``FlightsData4`` to their day-bounded flight subquery. An explicit
+``correlate(FlightsData4)`` also requests a flight join when no airport or route
+filter is present:
+
+.. code-block:: python
+
+    from sqlalchemy import select
+    from pyopensky.schema import FlightsData4
+    from pyopensky.trino import Trino
+
+    departure_matches = (
+        select(FlightsData4.icao24)
+        .where(FlightsData4.estdepartureairport == "LFBO")
+        .correlate(FlightsData4)
+        .exists()
+    )
+    df = Trino().history(
+        "2025-04-07 07:40", "2025-04-07 07:43",
+        departure_matches,
+        icao24="38ed1b",
+        selected_columns=("time", "icao24", "callsign"),
+    )
+
+The same adaptation applies to correlated expressions in
+``history(selected_columns=...)``. SQLAlchemy's implicit correlation is supported
+when an outer flight join already exists, and follows its immediate-SELECT scope
+rules. Explicit correlation may cross intervening SELECTs; UNION branches do not
+introduce another correlation scope. ``correlate_except()`` and
+``correlate(None)`` retain their SQLAlchemy meanings.
+
+Independent subqueries keep their own tables and filters. A local flight table
+shadows the outer binding; a differently aliased flight table does not. A flight
+table inside an explicit JOIN remains local, since correlation cannot remove
+just one side of that JOIN. Use aliases or explicit correlation targets when an
+inner and outer query both read the same tables.
+
+.. warning::
+
+   Time and partition bounds added by the convenience methods apply to their
+   own state-vector/raw-message scan and bounded flight join. They do not bound
+   independent subqueries or other inner-table scans you add. Supply appropriate
+   time and partition predicates for those scans yourself.
+
 Configuring Trino sessions
 ---------------------------
 
@@ -218,6 +265,168 @@ or route argument.
 routes, flight conditions or flight extra columns), geographic bounds, or
 callsign. These modes cannot be combined. Conditions on the raw table can
 further restrict any mode. Its existing raw-column output is preserved.
+
+
+Source-specific history queries
+-------------------------------
+
+``history_adsc()``, ``history_mlat()`` and ``history_df18()`` follow the
+supported parts of ``history()``'s signature: time bounds, SQLAlchemy conditions,
+identifier filters, geographic bounds, caching, compression, row limits and
+``selected_columns``. Each call submits one query; there is no automatic
+resampling, deduplication, trajectory reconstruction or unit conversion.
+
+``start`` is inclusive and ``stop`` exclusive, defaulting to one day after
+``start``. Every query constrains both observation time and hourly partitions.
+Empty results return ``None``. Geographic bounds accept a (west, south, east,
+north) tuple, a bounds-bearing object, or a Nominatim place name (cartes extra).
+A bound excludes rows without coordinates.
+
+Single-string identifier/callsign filters support SQL wildcards; list filters
+select exact values. ``selected_columns`` accepts mapped names, schema
+attributes and SQLAlchemy expressions, including labels and functions. Names
+may be qualified with the source model's class name. Conditions and selected
+columns must refer to the queried source; implicit cross joins are rejected.
+Use ``query()`` for explicit joins or access to additional source tables.
+
+Receiver serials, airport/route joins and flight time buffers are not supported.
+Unknown keyword arguments raise ``TypeError`` rather than being ignored.
+
+.. warning::
+
+   Values are returned in the units stored in Trino. Similar signatures do not
+   imply identical measurement units across sources. PyOpenSky does not convert
+   these results to match ``history()``; traffic integrations must handle each
+   source's units and available fields explicitly.
+
+
+DF18 message observations
+--------------------------
+
+Use ``history_df18()`` to retrieve flat decoded DF18 observations. DF18
+includes non-transponder ADS-B, TIS-B and ADS-R; it is not exclusively a
+rebroadcast format. Preserve ``cf`` and ``addresstype`` when interpreting
+``address``, which is not necessarily an ICAO24 aircraft identifier.
+
+.. code-block:: python
+
+    from pyopensky.trino import Trino
+
+    df = Trino().history_df18(
+        "2026-04-29 15:00Z",
+        "2026-04-29 15:05Z",
+        control_field=[0, 2, 6],
+        message_kind="%position%",
+        limit=10_000,
+    )
+
+The default client queries production. To use the development service instead,
+instantiate ``Trino(host="trino.dev.opensky-network.org")``; its authentication
+and data access are separate from production.
+
+The method returns all columns from ``df18_data4``, including fields not yet
+represented by the experimental ``Df18Data4`` model in
+``pyopensky.schema_dev``. Additional conditions and selected columns can use
+that model's columns. ``address``, ``callsign`` and ``message_kind`` accept a
+string or list of strings. ``control_field`` accepts an integer or iterable of
+integers. Callsign comparisons use the DF18 model's ADS-B padding rules.
+
+The observation time column is ``mintime``, not ``time``. All message kinds are
+included by default; applying geographic bounds restricts the result to
+position-bearing observations. Identifiers remain named ``address``, not
+``icao24``, because their meaning depends on ``cf`` and ``addresstype``.
+This method replaces the unreleased ``df18_messages()`` name without an alias.
+
+Queries constrain both message time and hourly partitions. ``start`` is
+inclusive and ``stop`` is exclusive; omitting ``stop`` selects one day after
+``start``. An empty result returns ``None``. The existing cache, compression
+and row-limit options are supported.
+
+
+ADS-C and MLAT observations
+---------------------------
+
+The following models in ``pyopensky.schema`` expose readsb observations:
+
+- ``ReadsbAdscState``: the full ``readsb_adsc_state`` table;
+- ``ReadsbAdscStateVectors``: its simplified ``readsb_adsc_sv`` view;
+- ``ReadsbMlatState``: the sparse ``readsb_mlat_state`` table;
+- ``ReadsbMlatStateVectors``: its ``readsb_mlat_sv`` position view.
+
+``history_adsc()`` uses the simplified ADS-C view, returning its ten columns
+by default. ``history_mlat()`` uses the five-column MLAT position view. They do
+not change the source selected by ``history()`` or extend ``rawdata()``.
+
+.. code-block:: python
+
+    from pyopensky.trino import Trino
+
+    trino = Trino()
+    adsc = trino.history_adsc(
+        "2026-11-01 12:00Z",
+        "2026-11-01 13:00Z",
+        callsign="AFR%",
+        selected_columns=("time", "icao24", "lat", "lon", "baroaltitude"),
+    )
+    mlat = trino.history_mlat(
+        "2026-11-01 12:00Z",
+        "2026-11-01 13:00Z",
+        bounds=(1.0, 48.0, 3.0, 50.0),
+    )
+
+MLAT has no callsign filter because the source contains no callsign. Use
+``ReadsbAdscStateVectors`` or ``ReadsbMlatStateVectors`` for additional SQLAlchemy
+conditions and selected-column expressions.
+
+For full source payloads, including message counters, provenance and ADS-C
+freshness fields, query ``ReadsbAdscState`` or ``ReadsbMlatState`` directly.
+The helpers filter the stored observation timestamp; they do not subtract
+``seen_pos`` to reconstruct a position-measurement timestamp.
+Constrain both observation time and hourly partitions:
+
+.. code-block:: python
+
+    from sqlalchemy import select
+    from pyopensky.schema import ReadsbAdscState
+    from pyopensky.trino import Trino
+
+    adsc = ReadsbAdscState
+    start = "2026-11-01 12:00Z"
+    stop = "2026-11-01 13:00Z"
+    statement = select(adsc).where(
+        adsc.time >= start,
+        adsc.time < stop,
+        adsc.hour >= start,
+        adsc.hour < stop,
+    ).limit(10_000)
+    df = Trino().query(statement)
+
+``time`` filters accept datetime-like inputs and results retain fractional epoch
+seconds. ``hour`` uses the usual UTC timestamp conversion. ADS-C partitions are
+stored as bigint; MLAT partitions are integer.
+
+.. warning::
+
+   The ADS-C view renames columns but does not convert readsb's units:
+   ``velocity`` is in knots, ``vertrate`` in feet/minute and ``baroaltitude`` in
+   feet. These are not the SI units of ``StateVectorsData4``. Do not pass
+   these values through traffic's usual SI-to-aviation unit conversion.
+
+MLAT contains only time, address and coordinates (plus a source message counter
+in the full table). It does not provide altitude, callsign or velocity.
+
+Source payload fields remain nullable. Callsigns retain their stored whitespace
+and comparisons do not add ADS-B padding. The full ADS-C table preserves
+``nav_modes``, ``mlat`` and ``tisb`` arrays, source identifiers and flags.
+``last_position`` is returned as a dictionary with ``lat``, ``lon``, ``nic``,
+``rc`` and ``seen_pos`` keys; a missing row remains ``None``. ``seen`` and
+``seen_pos`` are ages in seconds, whereas ``gps_ok_before`` is an epoch time.
+The ``hex`` identifier may include readsb's ``~`` prefix for non-ICAO addresses;
+renaming it to ``icao24`` in a view does not validate it as an ICAO address.
+
+See the `readsb JSON format documentation
+<https://github.com/wiedehopf/readsb/blob/dev/README-json.md>`_ for source-field
+semantics and units.
 
 
 Spatial queries with bounds
@@ -482,7 +691,10 @@ Common tables in the OpenSky Trino database:
 - ``velocity_data4``: Raw velocity messages
 - ``identification_data4``: Raw identification/callsign messages
 - ``rollcall_replies_data4``: Mode S rollcall replies (squawk, BDS registers)
-- ``adsc``: ADS-C messages (for oceanic/remote areas)
+- ``readsb_adsc_state`` / ``readsb_adsc_sv``: ADS-C observations in readsb units
+- ``readsb_mlat_state`` / ``readsb_mlat_sv``: Sparse MLAT positions
+
+Table visibility depends on the endpoint and account permissions.
 
 See also
 --------

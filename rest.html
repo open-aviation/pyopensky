@@ -9,6 +9,7 @@
   <title>The REST API &mdash; pyopensky 2.19 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/sphinx_autodoc_typehints.css?v=057ac668" />
       <link rel="stylesheet" type="text/css" href="_static/main_stylesheet.css?v=0065971f" />
 
   
@@ -106,18 +107,16 @@ library, they return advanced structures.</p>
 <dt class="sig sig-object py" id="pyopensky.rest.REST.aircraft">
 <span class="sig-name descname"><span class="pre">aircraft</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">icao24</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">begin</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">end</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#pyopensky.rest.REST.aircraft" title="Link to this definition"></a></dt>
 <dd><p>Returns a flight table associated to an aircraft.</p>
+<p><strong>Official documentation</strong></p>
+<p>This API call retrieves flights for a particular aircraft within a
+certain time interval. Resulting flights departed and arrived within
+[begin, end]. If no flights are found for the given period, HTTP stats
+404 - Not found is returned with an empty response body.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
 </dd>
 </dl>
-<section id="official-documentation">
-<h2>Official documentation<a class="headerlink" href="#official-documentation" title="Link to this heading"></a></h2>
-<p>This API call retrieves flights for a particular aircraft within a
-certain time interval. Resulting flights departed and arrived within
-[begin, end]. If no flights are found for the given period, HTTP stats
-404 - Not found is returned with an empty response body.</p>
-</section>
 </dd></dl>
 
 <dl class="py method">
@@ -126,17 +125,15 @@ certain time interval. Resulting flights departed and arrived within
 <dd><p>Returns a flight table associated to an airport.</p>
 <p>By default, returns the current table. Otherwise, you may enter a
 specific date (as a string, as an epoch or as a datetime)</p>
+<p><strong>Official documentation</strong></p>
+<p>Retrieve flights for a certain airport which arrived within a given time
+interval [begin, end]. If no flights are found for the given period,
+HTTP stats 404 - Not found is returned with an empty response body.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
 </dd>
 </dl>
-<section id="id1">
-<h2>Official documentation<a class="headerlink" href="#id1" title="Link to this heading"></a></h2>
-<p>Retrieve flights for a certain airport which arrived within a given time
-interval [begin, end]. If no flights are found for the given period,
-HTTP stats 404 - Not found is returned with an empty response body.</p>
-</section>
 </dd></dl>
 
 <dl class="py method">
@@ -145,18 +142,16 @@ HTTP stats 404 - Not found is returned with an empty response body.</p>
 <dd><p>Returns a flight table associated to an airport.</p>
 <p>By default, returns the current table. Otherwise, you may enter a
 specific date (as a string, as an epoch or as a datetime)</p>
+<p><strong>Official documentation</strong></p>
+<p>Retrieve flights for a certain airport which departed within a given
+time interval [begin, end]. If no flights are found for the given
+period, HTTP stats 404 - Not found is returned with an empty response
+body.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
 </dd>
 </dl>
-<section id="id2">
-<h2>Official documentation<a class="headerlink" href="#id2" title="Link to this heading"></a></h2>
-<p>Retrieve flights for a certain airport which departed within a given
-time interval [begin, end]. If no flights are found for the given
-period, HTTP stats 404 - Not found is returned with an empty response
-body.</p>
-</section>
 </dd></dl>
 
 <dl class="py property">
@@ -196,13 +191,7 @@ specific day (as a string, as an epoch or as a datetime)</p>
 <p>If own parameter is set to True, returns only the state vectors
 associated to own sensors (requires authentication)</p>
 <p>bounds parameter can be a shape or a tuple of float.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
-</dd>
-</dl>
-<section id="id3">
-<h2>Official documentation<a class="headerlink" href="#id3" title="Link to this heading"></a></h2>
+<p><strong>Official documentation</strong></p>
 <p>Limitations for anonymous (unauthenticated) users</p>
 <p>Anonymous are those users who access the API without using credentials.
 The limitations for anonymous users are:</p>
@@ -214,16 +203,18 @@ state vectors for time now - (now mod 10)</p>
 <p>An OpenSky user is anybody who uses a valid OpenSky account (see below)
 to access the API. The rate limitations for OpenSky users are:</p>
 <ul class="simple">
-<li><p>OpenSky users can retrieve data of up to 1 hour in the past. If the</p></li>
+<li><p>OpenSky users can retrieve data of up to 1 hour in the past. If the
+time parameter has a value t &lt; now-3600 the API will return
+400 Bad Request.</p></li>
+<li><p>OpenSky users can retrieve data with a time resolution of 5 seconds.
+That means, if the time parameter was set to t , the API will return
+state vectors for time t-(t mod 5).</p></li>
 </ul>
-<p>time parameter has a value t &lt; now-3600 the API will return
-400 Bad Request.</p>
-<ul class="simple">
-<li><p>OpenSky users can retrieve data with a time resolution of 5 seconds.</p></li>
-</ul>
-<p>That means, if the time parameter was set to t , the API will return
-state vectors for time t-(t mod 5).</p>
-</section>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py property">
@@ -236,13 +227,7 @@ state vectors for time t-(t mod 5).</p>
 <dt class="sig sig-object py" id="pyopensky.rest.REST.tracks">
 <span class="sig-name descname"><span class="pre">tracks</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">icao24</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ts</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#pyopensky.rest.REST.tracks" title="Link to this definition"></a></dt>
 <dd><p>Returns a Flight corresponding to a given aircraft.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
-</dd>
-</dl>
-<section id="id4">
-<h2>Official documentation<a class="headerlink" href="#id4" title="Link to this heading"></a></h2>
+<p><strong>Official documentation</strong></p>
 <p>Retrieve the trajectory for a certain aircraft at a given time. The
 trajectory is a list of waypoints containing position, barometric
 altitude, true track and an on-ground flag.</p>
@@ -251,24 +236,28 @@ information we have about the flight, but rather show the aircraft`s
 general movement pattern. For this reason, waypoints are selected among
 available state vectors given the following set of rules:</p>
 <ul class="simple">
-<li><p>The first point is set immediately after the the aircraft`s expected</p></li>
+<li><p>The first point is set immediately after the the aircraft`s expected
+departure, or after the network received the first position when the
+aircraft entered its reception range.</p></li>
+<li><p>The last point is set right before the aircraft`s expected arrival, or
+the aircraft left the networks reception range.</p></li>
+<li><p>There is a waypoint at least every 15 minutes when the aircraft is
+in-flight.</p></li>
+<li><p>A waypoint is added if the aircraft changes its track more than 2.5°.</p></li>
+<li><p>A waypoint is added if the aircraft changes altitude by more than 100m
+(~330ft).</p></li>
+<li><p>A waypoint is added if the on-ground state changes.</p></li>
 </ul>
-<p>departure, or after the network received the first position when the
-aircraft entered its reception range.
-- The last point is set right before the aircraft`s expected arrival, or
-the aircraft left the networks reception range.
-- There is a waypoint at least every 15 minutes when the aircraft is
-in-flight.
-- A waypoint is added if the aircraft changes its track more than 2.5°.
-- A waypoint is added if the aircraft changes altitude by more than 100m
-(~330ft).
-- A waypoint is added if the on-ground state changes.</p>
 <p>Tracks are strongly related to flights. Internally, we compute flights
 and tracks within the same processing step. As such, it may be
 beneficial to retrieve a list of flights with the API methods from
 above, and use these results with the given time stamps to retrieve
 detailed track information.</p>
-</section>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 </dd></dl>

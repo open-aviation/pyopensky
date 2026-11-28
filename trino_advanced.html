@@ -9,6 +9,7 @@
   <title>Advanced Trino queries &mdash; pyopensky 2.19 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/sphinx_autodoc_typehints.css?v=057ac668" />
       <link rel="stylesheet" type="text/css" href="_static/main_stylesheet.css?v=0065971f" />
 
   
@@ -52,10 +53,14 @@
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Advanced Trino queries</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#using-schema-objects-with-sqlalchemy">Using schema objects with SQLAlchemy</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#selecting-specific-columns">Selecting specific columns</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#correlated-flight-subqueries">Correlated flight subqueries</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#configuring-trino-sessions">Configuring Trino sessions</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#batching-directed-routes">Batching directed routes</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#filtering-flight-metadata-in-history-queries">Filtering flight metadata in history queries</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#raw-messages-for-directed-routes">Raw messages for directed routes</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#source-specific-history-queries">Source-specific history queries</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#df18-message-observations">DF18 message observations</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#ads-c-and-mlat-observations">ADS-C and MLAT observations</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#spatial-queries-with-bounds">Spatial queries with bounds</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#spatial-functions-with-sqlalchemy">Spatial functions with SQLAlchemy</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#ring-shaped-area-queries">Ring-shaped area queries</a></li>
@@ -162,6 +167,49 @@
 <li><p>Schema attribute: <code class="docutils literal notranslate"><span class="pre">StateVectorsData4.lat</span></code></p></li>
 <li><p>Qualified string: <code class="docutils literal notranslate"><span class="pre">&quot;StateVectorsData4.lat&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;FlightsData4.estdepartureairport&quot;</span></code></p></li>
 </ul>
+</div>
+</section>
+<section id="correlated-flight-subqueries">
+<h2>Correlated flight subqueries<a class="headerlink" href="#correlated-flight-subqueries" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">history()</span></code> and <code class="docutils literal notranslate"><span class="pre">rawdata()</span></code> adapt correlated references to
+<code class="docutils literal notranslate"><span class="pre">FlightsData4</span></code> to their day-bounded flight subquery. An explicit
+<code class="docutils literal notranslate"><span class="pre">correlate(FlightsData4)</span></code> also requests a flight join when no airport or route
+filter is present:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">sqlalchemy</span><span class="w"> </span><span class="kn">import</span> <span class="n">select</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pyopensky.schema</span><span class="w"> </span><span class="kn">import</span> <span class="n">FlightsData4</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pyopensky.trino</span><span class="w"> </span><span class="kn">import</span> <span class="n">Trino</span>
+
+<span class="n">departure_matches</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">select</span><span class="p">(</span><span class="n">FlightsData4</span><span class="o">.</span><span class="n">icao24</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">FlightsData4</span><span class="o">.</span><span class="n">estdepartureairport</span> <span class="o">==</span> <span class="s2">"LFBO"</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">correlate</span><span class="p">(</span><span class="n">FlightsData4</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">exists</span><span class="p">()</span>
+<span class="p">)</span>
+<span class="n">df</span> <span class="o">=</span> <span class="n">Trino</span><span class="p">()</span><span class="o">.</span><span class="n">history</span><span class="p">(</span>
+    <span class="s2">"2025-04-07 07:40"</span><span class="p">,</span> <span class="s2">"2025-04-07 07:43"</span><span class="p">,</span>
+    <span class="n">departure_matches</span><span class="p">,</span>
+    <span class="n">icao24</span><span class="o">=</span><span class="s2">"38ed1b"</span><span class="p">,</span>
+    <span class="n">selected_columns</span><span class="o">=</span><span class="p">(</span><span class="s2">"time"</span><span class="p">,</span> <span class="s2">"icao24"</span><span class="p">,</span> <span class="s2">"callsign"</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>The same adaptation applies to correlated expressions in
+<code class="docutils literal notranslate"><span class="pre">history(selected_columns=...)</span></code>. SQLAlchemy’s implicit correlation is supported
+when an outer flight join already exists, and follows its immediate-SELECT scope
+rules. Explicit correlation may cross intervening SELECTs; UNION branches do not
+introduce another correlation scope. <code class="docutils literal notranslate"><span class="pre">correlate_except()</span></code> and
+<code class="docutils literal notranslate"><span class="pre">correlate(None)</span></code> retain their SQLAlchemy meanings.</p>
+<p>Independent subqueries keep their own tables and filters. A local flight table
+shadows the outer binding; a differently aliased flight table does not. A flight
+table inside an explicit JOIN remains local, since correlation cannot remove
+just one side of that JOIN. Use aliases or explicit correlation targets when an
+inner and outer query both read the same tables.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Time and partition bounds added by the convenience methods apply to their
+own state-vector/raw-message scan and bounded flight join. They do not bound
+independent subqueries or other inner-table scans you add. Supply appropriate
+time and partition predicates for those scans yourself.</p>
 </div>
 </section>
 <section id="configuring-trino-sessions">
@@ -295,6 +343,145 @@ or route argument.</p>
 routes, flight conditions or flight extra columns), geographic bounds, or
 callsign. These modes cannot be combined. Conditions on the raw table can
 further restrict any mode. Its existing raw-column output is preserved.</p>
+</section>
+<section id="source-specific-history-queries">
+<h2>Source-specific history queries<a class="headerlink" href="#source-specific-history-queries" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">history_adsc()</span></code>, <code class="docutils literal notranslate"><span class="pre">history_mlat()</span></code> and <code class="docutils literal notranslate"><span class="pre">history_df18()</span></code> follow the
+supported parts of <code class="docutils literal notranslate"><span class="pre">history()</span></code>’s signature: time bounds, SQLAlchemy conditions,
+identifier filters, geographic bounds, caching, compression, row limits and
+<code class="docutils literal notranslate"><span class="pre">selected_columns</span></code>. Each call submits one query; there is no automatic
+resampling, deduplication, trajectory reconstruction or unit conversion.</p>
+<p><code class="docutils literal notranslate"><span class="pre">start</span></code> is inclusive and <code class="docutils literal notranslate"><span class="pre">stop</span></code> exclusive, defaulting to one day after
+<code class="docutils literal notranslate"><span class="pre">start</span></code>. Every query constrains both observation time and hourly partitions.
+Empty results return <code class="docutils literal notranslate"><span class="pre">None</span></code>. Geographic bounds accept a (west, south, east,
+north) tuple, a bounds-bearing object, or a Nominatim place name (cartes extra).
+A bound excludes rows without coordinates.</p>
+<p>Single-string identifier/callsign filters support SQL wildcards; list filters
+select exact values. <code class="docutils literal notranslate"><span class="pre">selected_columns</span></code> accepts mapped names, schema
+attributes and SQLAlchemy expressions, including labels and functions. Names
+may be qualified with the source model’s class name. Conditions and selected
+columns must refer to the queried source; implicit cross joins are rejected.
+Use <code class="docutils literal notranslate"><span class="pre">query()</span></code> for explicit joins or access to additional source tables.</p>
+<p>Receiver serials, airport/route joins and flight time buffers are not supported.
+Unknown keyword arguments raise <code class="docutils literal notranslate"><span class="pre">TypeError</span></code> rather than being ignored.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Values are returned in the units stored in Trino. Similar signatures do not
+imply identical measurement units across sources. PyOpenSky does not convert
+these results to match <code class="docutils literal notranslate"><span class="pre">history()</span></code>; traffic integrations must handle each
+source’s units and available fields explicitly.</p>
+</div>
+</section>
+<section id="df18-message-observations">
+<h2>DF18 message observations<a class="headerlink" href="#df18-message-observations" title="Link to this heading"></a></h2>
+<p>Use <code class="docutils literal notranslate"><span class="pre">history_df18()</span></code> to retrieve flat decoded DF18 observations. DF18
+includes non-transponder ADS-B, TIS-B and ADS-R; it is not exclusively a
+rebroadcast format. Preserve <code class="docutils literal notranslate"><span class="pre">cf</span></code> and <code class="docutils literal notranslate"><span class="pre">addresstype</span></code> when interpreting
+<code class="docutils literal notranslate"><span class="pre">address</span></code>, which is not necessarily an ICAO24 aircraft identifier.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pyopensky.trino</span><span class="w"> </span><span class="kn">import</span> <span class="n">Trino</span>
+
+<span class="n">df</span> <span class="o">=</span> <span class="n">Trino</span><span class="p">()</span><span class="o">.</span><span class="n">history_df18</span><span class="p">(</span>
+    <span class="s2">"2026-04-29 15:00Z"</span><span class="p">,</span>
+    <span class="s2">"2026-04-29 15:05Z"</span><span class="p">,</span>
+    <span class="n">control_field</span><span class="o">=</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">6</span><span class="p">],</span>
+    <span class="n">message_kind</span><span class="o">=</span><span class="s2">"%position%"</span><span class="p">,</span>
+    <span class="n">limit</span><span class="o">=</span><span class="mi">10_000</span><span class="p">,</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>The default client queries production. To use the development service instead,
+instantiate <code class="docutils literal notranslate"><span class="pre">Trino(host=&quot;trino.dev.opensky-network.org&quot;)</span></code>; its authentication
+and data access are separate from production.</p>
+<p>The method returns all columns from <code class="docutils literal notranslate"><span class="pre">df18_data4</span></code>, including fields not yet
+represented by the experimental <code class="docutils literal notranslate"><span class="pre">Df18Data4</span></code> model in
+<code class="docutils literal notranslate"><span class="pre">pyopensky.schema_dev</span></code>. Additional conditions and selected columns can use
+that model’s columns. <code class="docutils literal notranslate"><span class="pre">address</span></code>, <code class="docutils literal notranslate"><span class="pre">callsign</span></code> and <code class="docutils literal notranslate"><span class="pre">message_kind</span></code> accept a
+string or list of strings. <code class="docutils literal notranslate"><span class="pre">control_field</span></code> accepts an integer or iterable of
+integers. Callsign comparisons use the DF18 model’s ADS-B padding rules.</p>
+<p>The observation time column is <code class="docutils literal notranslate"><span class="pre">mintime</span></code>, not <code class="docutils literal notranslate"><span class="pre">time</span></code>. All message kinds are
+included by default; applying geographic bounds restricts the result to
+position-bearing observations. Identifiers remain named <code class="docutils literal notranslate"><span class="pre">address</span></code>, not
+<code class="docutils literal notranslate"><span class="pre">icao24</span></code>, because their meaning depends on <code class="docutils literal notranslate"><span class="pre">cf</span></code> and <code class="docutils literal notranslate"><span class="pre">addresstype</span></code>.
+This method replaces the unreleased <code class="docutils literal notranslate"><span class="pre">df18_messages()</span></code> name without an alias.</p>
+<p>Queries constrain both message time and hourly partitions. <code class="docutils literal notranslate"><span class="pre">start</span></code> is
+inclusive and <code class="docutils literal notranslate"><span class="pre">stop</span></code> is exclusive; omitting <code class="docutils literal notranslate"><span class="pre">stop</span></code> selects one day after
+<code class="docutils literal notranslate"><span class="pre">start</span></code>. An empty result returns <code class="docutils literal notranslate"><span class="pre">None</span></code>. The existing cache, compression
+and row-limit options are supported.</p>
+</section>
+<section id="ads-c-and-mlat-observations">
+<h2>ADS-C and MLAT observations<a class="headerlink" href="#ads-c-and-mlat-observations" title="Link to this heading"></a></h2>
+<p>The following models in <code class="docutils literal notranslate"><span class="pre">pyopensky.schema</span></code> expose readsb observations:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">ReadsbAdscState</span></code>: the full <code class="docutils literal notranslate"><span class="pre">readsb_adsc_state</span></code> table;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">ReadsbAdscStateVectors</span></code>: its simplified <code class="docutils literal notranslate"><span class="pre">readsb_adsc_sv</span></code> view;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">ReadsbMlatState</span></code>: the sparse <code class="docutils literal notranslate"><span class="pre">readsb_mlat_state</span></code> table;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">ReadsbMlatStateVectors</span></code>: its <code class="docutils literal notranslate"><span class="pre">readsb_mlat_sv</span></code> position view.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">history_adsc()</span></code> uses the simplified ADS-C view, returning its ten columns
+by default. <code class="docutils literal notranslate"><span class="pre">history_mlat()</span></code> uses the five-column MLAT position view. They do
+not change the source selected by <code class="docutils literal notranslate"><span class="pre">history()</span></code> or extend <code class="docutils literal notranslate"><span class="pre">rawdata()</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pyopensky.trino</span><span class="w"> </span><span class="kn">import</span> <span class="n">Trino</span>
+
+<span class="n">trino</span> <span class="o">=</span> <span class="n">Trino</span><span class="p">()</span>
+<span class="n">adsc</span> <span class="o">=</span> <span class="n">trino</span><span class="o">.</span><span class="n">history_adsc</span><span class="p">(</span>
+    <span class="s2">"2026-11-01 12:00Z"</span><span class="p">,</span>
+    <span class="s2">"2026-11-01 13:00Z"</span><span class="p">,</span>
+    <span class="n">callsign</span><span class="o">=</span><span class="s2">"AFR%"</span><span class="p">,</span>
+    <span class="n">selected_columns</span><span class="o">=</span><span class="p">(</span><span class="s2">"time"</span><span class="p">,</span> <span class="s2">"icao24"</span><span class="p">,</span> <span class="s2">"lat"</span><span class="p">,</span> <span class="s2">"lon"</span><span class="p">,</span> <span class="s2">"baroaltitude"</span><span class="p">),</span>
+<span class="p">)</span>
+<span class="n">mlat</span> <span class="o">=</span> <span class="n">trino</span><span class="o">.</span><span class="n">history_mlat</span><span class="p">(</span>
+    <span class="s2">"2026-11-01 12:00Z"</span><span class="p">,</span>
+    <span class="s2">"2026-11-01 13:00Z"</span><span class="p">,</span>
+    <span class="n">bounds</span><span class="o">=</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">48.0</span><span class="p">,</span> <span class="mf">3.0</span><span class="p">,</span> <span class="mf">50.0</span><span class="p">),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>MLAT has no callsign filter because the source contains no callsign. Use
+<code class="docutils literal notranslate"><span class="pre">ReadsbAdscStateVectors</span></code> or <code class="docutils literal notranslate"><span class="pre">ReadsbMlatStateVectors</span></code> for additional SQLAlchemy
+conditions and selected-column expressions.</p>
+<p>For full source payloads, including message counters, provenance and ADS-C
+freshness fields, query <code class="docutils literal notranslate"><span class="pre">ReadsbAdscState</span></code> or <code class="docutils literal notranslate"><span class="pre">ReadsbMlatState</span></code> directly.
+The helpers filter the stored observation timestamp; they do not subtract
+<code class="docutils literal notranslate"><span class="pre">seen_pos</span></code> to reconstruct a position-measurement timestamp.
+Constrain both observation time and hourly partitions:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">sqlalchemy</span><span class="w"> </span><span class="kn">import</span> <span class="n">select</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pyopensky.schema</span><span class="w"> </span><span class="kn">import</span> <span class="n">ReadsbAdscState</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pyopensky.trino</span><span class="w"> </span><span class="kn">import</span> <span class="n">Trino</span>
+
+<span class="n">adsc</span> <span class="o">=</span> <span class="n">ReadsbAdscState</span>
+<span class="n">start</span> <span class="o">=</span> <span class="s2">"2026-11-01 12:00Z"</span>
+<span class="n">stop</span> <span class="o">=</span> <span class="s2">"2026-11-01 13:00Z"</span>
+<span class="n">statement</span> <span class="o">=</span> <span class="n">select</span><span class="p">(</span><span class="n">adsc</span><span class="p">)</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+    <span class="n">adsc</span><span class="o">.</span><span class="n">time</span> <span class="o">&gt;=</span> <span class="n">start</span><span class="p">,</span>
+    <span class="n">adsc</span><span class="o">.</span><span class="n">time</span> <span class="o">&lt;</span> <span class="n">stop</span><span class="p">,</span>
+    <span class="n">adsc</span><span class="o">.</span><span class="n">hour</span> <span class="o">&gt;=</span> <span class="n">start</span><span class="p">,</span>
+    <span class="n">adsc</span><span class="o">.</span><span class="n">hour</span> <span class="o">&lt;</span> <span class="n">stop</span><span class="p">,</span>
+<span class="p">)</span><span class="o">.</span><span class="n">limit</span><span class="p">(</span><span class="mi">10_000</span><span class="p">)</span>
+<span class="n">df</span> <span class="o">=</span> <span class="n">Trino</span><span class="p">()</span><span class="o">.</span><span class="n">query</span><span class="p">(</span><span class="n">statement</span><span class="p">)</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">time</span></code> filters accept datetime-like inputs and results retain fractional epoch
+seconds. <code class="docutils literal notranslate"><span class="pre">hour</span></code> uses the usual UTC timestamp conversion. ADS-C partitions are
+stored as bigint; MLAT partitions are integer.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>The ADS-C view renames columns but does not convert readsb’s units:
+<code class="docutils literal notranslate"><span class="pre">velocity</span></code> is in knots, <code class="docutils literal notranslate"><span class="pre">vertrate</span></code> in feet/minute and <code class="docutils literal notranslate"><span class="pre">baroaltitude</span></code> in
+feet. These are not the SI units of <code class="docutils literal notranslate"><span class="pre">StateVectorsData4</span></code>. Do not pass
+these values through traffic’s usual SI-to-aviation unit conversion.</p>
+</div>
+<p>MLAT contains only time, address and coordinates (plus a source message counter
+in the full table). It does not provide altitude, callsign or velocity.</p>
+<p>Source payload fields remain nullable. Callsigns retain their stored whitespace
+and comparisons do not add ADS-B padding. The full ADS-C table preserves
+<code class="docutils literal notranslate"><span class="pre">nav_modes</span></code>, <code class="docutils literal notranslate"><span class="pre">mlat</span></code> and <code class="docutils literal notranslate"><span class="pre">tisb</span></code> arrays, source identifiers and flags.
+<code class="docutils literal notranslate"><span class="pre">last_position</span></code> is returned as a dictionary with <code class="docutils literal notranslate"><span class="pre">lat</span></code>, <code class="docutils literal notranslate"><span class="pre">lon</span></code>, <code class="docutils literal notranslate"><span class="pre">nic</span></code>,
+<code class="docutils literal notranslate"><span class="pre">rc</span></code> and <code class="docutils literal notranslate"><span class="pre">seen_pos</span></code> keys; a missing row remains <code class="docutils literal notranslate"><span class="pre">None</span></code>. <code class="docutils literal notranslate"><span class="pre">seen</span></code> and
+<code class="docutils literal notranslate"><span class="pre">seen_pos</span></code> are ages in seconds, whereas <code class="docutils literal notranslate"><span class="pre">gps_ok_before</span></code> is an epoch time.
+The <code class="docutils literal notranslate"><span class="pre">hex</span></code> identifier may include readsb’s <code class="docutils literal notranslate"><span class="pre">~</span></code> prefix for non-ICAO addresses;
+renaming it to <code class="docutils literal notranslate"><span class="pre">icao24</span></code> in a view does not validate it as an ICAO address.</p>
+<p>See the <a class="reference external" href="https://github.com/wiedehopf/readsb/blob/dev/README-json.md">readsb JSON format documentation</a> for source-field
+semantics and units.</p>
 </section>
 <section id="spatial-queries-with-bounds">
 <h2>Spatial queries with bounds<a class="headerlink" href="#spatial-queries-with-bounds" title="Link to this heading"></a></h2>
@@ -542,8 +729,10 @@ that window, extend <code class="docutils literal notranslate"><span class="pre"
 <li><p><code class="docutils literal notranslate"><span class="pre">velocity_data4</span></code>: Raw velocity messages</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">identification_data4</span></code>: Raw identification/callsign messages</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">rollcall_replies_data4</span></code>: Mode S rollcall replies (squawk, BDS registers)</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">adsc</span></code>: ADS-C messages (for oceanic/remote areas)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">readsb_adsc_state</span></code> / <code class="docutils literal notranslate"><span class="pre">readsb_adsc_sv</span></code>: ADS-C observations in readsb units</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">readsb_mlat_state</span></code> / <code class="docutils literal notranslate"><span class="pre">readsb_mlat_sv</span></code>: Sparse MLAT positions</p></li>
 </ul>
+<p>Table visibility depends on the endpoint and account permissions.</p>
 </section>
 <section id="see-also">
 <h2>See also<a class="headerlink" href="#see-also" title="Link to this heading"></a></h2>
