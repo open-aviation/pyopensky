@@ -17,11 +17,12 @@ import platform
 import subprocess
 import time
 import types
+from collections.abc import Generator
 from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 from unittest.mock import patch
 
 from sqlalchemy import CursorResult
@@ -35,7 +36,9 @@ DEFAULT_ROUTES = [("EGLL", "KJFK"), ("LFPG", "KJFK"), ("EHAM", "KJFK")]
 
 
 @contextmanager
-def instrument(client: Trino, records: list[dict[str, Any]]) -> Iterator[None]:
+def instrument(
+    client: Trino, records: list[dict[str, Any]]
+) -> Generator[None, None, None]:
     process_result = client.process_result
 
     def record(

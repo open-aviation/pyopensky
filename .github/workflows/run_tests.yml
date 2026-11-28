@@ -33,8 +33,8 @@ jobs:
         with:
           enable-cache: true
 
-      - run: uv sync --dev --extra rs1090 --extra cartes
-      - run: uv run ty check src tests
+      - run: uv sync --dev --extra rs1090 --extra cartes --extra pymodes
+      - run: uv run ty check --error-on-warning src tests
       - run: uv cache prune --ci
 
   fill_cache:
@@ -83,15 +83,8 @@ jobs:
           - "3.12"
           - "3.13"
           - "3.14"
-          # `trino` (v0.336.0) depends on `orjson` (v3.11.5)
-          # which does not support Python 3.14t
-          # https://github.com/ijl/orjson/issues/591#issuecomment-3160351169
+          # Free-threaded Python needs separate optional-decoder validation.
           # - "3.14t"
-        exclude:
-          # greenlet v3.2.4 is not available for Python 3.14t on Windows
-          # and fails to compile there. Not much we can do about that right now.
-          - os: windows-latest
-            python-version: "3.14t"
         include:
           - os: ubuntu-latest
             python-version: "3.13"

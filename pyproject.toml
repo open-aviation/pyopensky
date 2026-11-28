@@ -8,26 +8,27 @@ readme = "readme.md"
 requires-python = ">=3.12"
 dependencies = [
   "appdirs >= 1.4.4",
-  "httpx >= 0.27.2",
-  "minio >= 7.2.8",
-  "numpy>=2.0.2",
-  "pandas >= 2.2.2",
-  "pyarrow >= 17.0.0",
-  "pyjwt >= 2.9.0",
-  "python-dotenv>=1.0.1",
-  "stamina>=25.1.0",
-  "tqdm >= 4.66.5",
-  "trino[sqlalchemy] >= 0.329.0",
-  "tzdata>=2024.2",
+  "httpx >= 0.29.0",
+  "minio >= 7.2.20",
+  "numpy>=2.5.5",
+  "pandas >= 3.1.1",
+  "pyarrow >= 26.0.1",
+  "pyjwt >= 2.15.1",
+  "python-dotenv>=1.2.4",
+  "sqlalchemy>=2.1.9",
+  "stamina>=26.2.0",
+  "tqdm >= 4.70.1",
+  "trino[sqlalchemy] >= 0.340.0",
+  "tzdata>=2026.6",
 ]
 
 [project.urls]
 Repository = "https://github.com/open-aviation/pyopensky/"
 
 [project.optional-dependencies]
-cartes = ["cartes>=0.8.5", "pillow>=13"]
-pymodes = ["pymodes>=3.6.1,<4"]
-rs1090 = ["rs1090>=0.3.8"]
+cartes = ["cartes>=0.8.6", "pillow>=13"]
+pymodes = ["pymodes>=3.7.0,<4"]
+rs1090 = ["rs1090>=0.8.1"]
 
 [build-system]
 requires = ["hatchling"]
@@ -35,14 +36,14 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
-  "ruff >= 0.6.3",
-  "pytest >= 8.3.2",
-  "ipykernel >= 7.1.0",
-  "sphinx >= 7.4.7",
-  "sphinx-design >= 0.6.1",
-  "sphinx-rtd-theme >= 2.0.0",
-  "sphinx-autodoc-typehints >= 2.3.0",
-  "ty>=0.0.17",
+  "ruff >= 0.17.6",
+  "pytest >= 9.2.0",
+  "ipykernel >= 7.4.0",
+  "sphinx >= 9.1.1",
+  "sphinx-design >= 0.8.0",
+  "sphinx-rtd-theme >= 3.1.0",
+  "sphinx-autodoc-typehints >= 3.17.7",
+  "ty>=0.0.112",
 ]
 
 [tool.ruff]
@@ -61,15 +62,6 @@ target-version = "py312"
 
 [tool.ruff.lint.isort]
 known-first-party = ["numpy", "pandas"]
-
-[tool.ty.src]
-exclude = ["src/pyopensky/decoders/pymodes.py"]
-
-[[tool.ty.overrides]]
-# SQLAlchemy models expose their columns dynamically. Ty cannot verify these
-# attributes for the heterogeneous raw-message table union.
-include = ["src/pyopensky/rest.py", "src/pyopensky/trino.py"]
-rules = { "unresolved-attribute" = "ignore" }
 
 [tool.pytest.ini_options]
 log_cli = true

@@ -26,14 +26,17 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm.attributes import InstrumentedAttribute
 from sqlalchemy.sql import operators as sql_operators
 from sqlalchemy.sql.operators import OperatorType
+from sqlalchemy.sql.selectable import FromClause
 from trino.sqlalchemy.datatype import ROW
 
 import pandas as pd
+from pandas.api.typing import NaTType
 
 
-class UTCTimestampInteger(TypeDecorator[pd.Timestamp]):
+class UTCTimestampInteger(TypeDecorator[pd.Timestamp | NaTType]):
     """Automatic coercing of UTC timestamps into and from integers.
 
     In OpenSky databases, timestamps are all encoded as a number of seconds
@@ -43,8 +46,12 @@ class UTCTimestampInteger(TypeDecorator[pd.Timestamp]):
     impl = Integer
 
     def process_bind_param(
-        self, value: str | datetime | pd.Timestamp | None, dialect: Dialect
+        self,
+        value: str | datetime | pd.Timestamp | pd.Timedelta | NaTType | None,
+        dialect: Dialect,
     ) -> Any:
+        if value is None or value is pd.NaT:
+            return None
         if isinstance(value, (str, datetime)):
             value = pd.to_datetime(value, utc=True)
         if isinstance(value, pd.Timestamp):
@@ -55,9 +62,9 @@ class UTCTimestampInteger(TypeDecorator[pd.Timestamp]):
 
     def process_result_value(
         self, value: Any | None, dialect: Dialect
-    ) -> pd.Timestamp | None:
+    ) -> pd.Timestamp | NaTType | None:
         if value is None:
-            return pd.NaT  # ty: ignore[invalid-return-type]
+            return pd.NaT
         if isinstance(value, (int, float)):
             return pd.to_datetime(value, unit="s", utc=True)
         return super().process_result_value(value, dialect)
@@ -507,17 +514,35 @@ class FlightsData5(Base):
 
 
 class RawTable(Protocol):
-    sensors: Mapped[Sensors]
-    rawmsg: Mapped[str]
-    mintime: Mapped[pd.Timestamp]
-    maxtime: Mapped[pd.Timestamp]
-    msgcount: Mapped[int]
-    icao24: Mapped[Address]
+    """SQL expression attributes required of a raw-message model class.
 
-    # Whatever, we pick this one as primary key BUT
-    #   - this is not true
-    #   - we still need one column with a primary key
-    hour: Mapped[pd.Timestamp] = mapped_column(primary_key=True)
+    An object implementing this protocol is the mapped class itself, not a
+    record instance. Concrete models provide their own ORM identity hint.
+    """
+
+    @property
+    def __table__(self) -> FromClause: ...
+
+    @property
+    def sensors(self) -> InstrumentedAttribute[Sensors]: ...
+
+    @property
+    def rawmsg(self) -> InstrumentedAttribute[str]: ...
+
+    @property
+    def mintime(self) -> InstrumentedAttribute[pd.Timestamp]: ...
+
+    @property
+    def maxtime(self) -> InstrumentedAttribute[pd.Timestamp]: ...
+
+    @property
+    def msgcount(self) -> InstrumentedAttribute[int]: ...
+
+    @property
+    def icao24(self) -> InstrumentedAttribute[Address]: ...
+
+    @property
+    def hour(self) -> InstrumentedAttribute[pd.Timestamp]: ...
 
 
 class AcasData4(Base):

@@ -8,12 +8,13 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Generator
+from datetime import timedelta
 from multiprocessing.pool import ThreadPool
 from operator import or_
 from typing import (
     Any,
     Iterable,
-    Iterator,
     Literal,
     Mapping,
     Type,
@@ -60,21 +61,15 @@ import pandas as pd
 from .api import HasBounds, OpenSkyDBAPI
 from .config import cache_path, trino_password, trino_username
 from .schema import (
-    AcasData4,
-    AllcallRepliesData4,
     Base,
     FlarmRaw,
     FlightsData4,
     FlightsData5,
-    IdentificationData4,
-    OperationalStatusData4,
-    PositionData4,
     RawTable,
     ReadsbAdscStateVectors,
     ReadsbMlatStateVectors,
     RollcallRepliesData4,
     StateVectorsData4,
-    VelocityData4,
 )
 from .time import timelike, to_datetime
 
@@ -126,7 +121,7 @@ def _adapt_flight_conditions(
 
 
 @contextlib.contextmanager
-def _terminate_as_exit() -> Iterator[None]:
+def _terminate_as_exit() -> Generator[None, None, None]:
     """While a query runs, turn SIGTERM into SystemExit.
 
     By default, SIGTERM (``kill``) ends Python at once, without unwinding: the
@@ -201,7 +196,7 @@ class Trino(OpenSkyDBAPI):
             return None
 
         # reuse the token only if still valid for at least another minute
-        soon = pd.Timestamp("now", tz="utc") + pd.Timedelta("1 min")
+        soon = pd.Timestamp.now(tz="UTC") + timedelta(minutes=1)
         if self._token is not None and self._token["exp"] > soon.timestamp():
             _log.info(f"Token still valid until {self._token['exp']}")
             return self._token["access_token"]
@@ -276,7 +271,7 @@ class Trino(OpenSkyDBAPI):
 
     def query(
         self,
-        query: str | TextClause | Select[Any],
+        query: str | TextClause | Select[*tuple[Any, ...]],
         cached: bool = True,
         compress: bool = False,
     ) -> pd.DataFrame:
@@ -505,10 +500,10 @@ class Trino(OpenSkyDBAPI):
 
     def stmt_where_str(
         self,
-        stmt: Select[Any],
+        stmt: Select[*tuple[Any, ...]],
         value: str | list[str] | None,
         *attr: InstrumentedAttribute[str] | InstrumentedAttribute[str | None],
-    ) -> Select[Any]:
+    ) -> Select[*tuple[Any, ...]]:
         if len(attr) == 0:
             return stmt
         if isinstance(value, str):
@@ -960,7 +955,7 @@ class Trino(OpenSkyDBAPI):
 
     def _history_query(
         self,
-        stmt: Select[Any],
+        stmt: Select[*tuple[Any, ...]],
         Table: Type[Base],
         time_column: InstrumentedAttribute[Any],
         start: timelike,
@@ -1016,7 +1011,7 @@ class Trino(OpenSkyDBAPI):
                     name = column
                     if "." in name:
                         prefix, name = name.split(".", 1)
-                        if prefix not in (Table.__name__, table.name):
+                        if prefix != Table.__name__:
                             raise ValueError(f"Unknown column: {column}")
                     if name not in table.c:
                         raise ValueError(f"Unknown column: {column}")
@@ -1279,14 +1274,7 @@ class Trino(OpenSkyDBAPI):
         cached: bool = True,
         compress: bool = False,
         limit: int | None = None,
-        Table: Type[RawTable]
-        | Type[AcasData4]
-        | Type[AllcallRepliesData4]
-        | Type[IdentificationData4]
-        | Type[OperationalStatusData4]
-        | Type[PositionData4]
-        | Type[RollcallRepliesData4]
-        | Type[VelocityData4] = RollcallRepliesData4,
+        Table: RawTable = RollcallRepliesData4,
         extra_columns: tuple[InstrumentedAttribute[Any], ...] = (),
         **kwargs: Any,
     ) -> pd.DataFrame | None:
@@ -1393,7 +1381,7 @@ class Trino(OpenSkyDBAPI):
         stmt = None
         if sum(only_one_valid) == 0:
             stmt = (
-                select(Table)
+                select(Table.__table__)
                 .with_only_columns(
                     Table.mintime,
                     Table.rawmsg,
@@ -1448,7 +1436,7 @@ class Trino(OpenSkyDBAPI):
             flight_query = flight_table.subquery()
             fd4 = aliased(FlightsData4, alias=flight_query, adapt_on_names=True)
             stmt = (
-                select(Table)
+                select(Table.__table__)
                 .join(flight_query, (Table.icao24 == fd4.icao24))
                 .where(
                     Table.mintime >= fd4.firstseen,
@@ -1502,7 +1490,7 @@ class Trino(OpenSkyDBAPI):
             flight_query = flight_table.subquery()
             fd4 = aliased(FlightsData4, alias=flight_query, adapt_on_names=True)
             stmt = (
-                select(Table)
+                select(Table.__table__)
                 .join(flight_query, (Table.icao24 == fd4.icao24))
                 .where(
                     Table.mintime >= fd4.firstseen,

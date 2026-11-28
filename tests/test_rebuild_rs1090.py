@@ -31,3 +31,25 @@ def test_rs1090_batches_decoded_iterator(
         ).tolist()
     )
     decode.assert_called_once()
+
+
+def test_native_rs1090_decoder_keeps_capture_times() -> None:
+    # The distribution is versioned, but the module has no __version__.
+    pytest.importorskip("rs1090")
+    frames = pd.DataFrame(
+        {
+            "rawmsg": [
+                "8D484164602B33D825DF33A49786",
+                "8D484164602B275037D32FB795B8",
+            ],
+            "mintime": [1000.0, 1001.0],
+        }
+    )
+    result = Rs1090Decoder().decode_position(frames)
+    assert len(result) == 2
+    assert (
+        result.timestamp.tolist()
+        == pd.to_datetime(frames.mintime, unit="s", utc=True).tolist()
+    )
+    assert result.latitude.iloc[-1] == pytest.approx(47.766, abs=1e-3)
+    assert result.longitude.iloc[-1] == pytest.approx(8.423, abs=1e-3)

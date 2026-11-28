@@ -357,12 +357,12 @@ class REST:
         """
 
         if begin is None:
-            begin_ts = pd.Timestamp("now", tz="utc").floor("1d")
+            begin_ts = pd.Timestamp.now(tz="UTC").normalize()
         else:
             begin_ts = to_datetime(begin)
 
         if end is None:
-            end_ts = begin_ts + pd.Timedelta("1d")
+            end_ts = begin_ts + timedelta(days=1)
         else:
             end_ts = to_datetime(end)
 
@@ -396,7 +396,7 @@ class REST:
 
     def sensors(self, day: timelike | None = None) -> set[str]:
         """The set of sensors serials you own (require authentication)."""
-        today = pd.Timestamp("now", tz="utc").floor("1d")
+        today = pd.Timestamp.now(tz="UTC").normalize()
         if day is not None:
             today = to_datetime(day)
         json = self.get(

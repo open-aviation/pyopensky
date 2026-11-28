@@ -24,7 +24,9 @@ def test_history_df18_builds_partition_bounded_flat_query(
     captured: dict[str, Any] = {}
 
     def fake_query(
-        query: Select[Any], cached: bool = True, compress: bool = False
+        query: Select[*tuple[Any, ...]],
+        cached: bool = True,
+        compress: bool = False,
     ) -> pd.DataFrame:
         captured.update(query=query, cached=cached, compress=compress)
         return pd.DataFrame({"rawmsg": ["90" + "0" * 26]})
@@ -68,7 +70,9 @@ def test_history_df18_defaults_and_filters(
     client = Trino(host=host)
     captured = []
 
-    def query(statement: Select[Any], **kwargs: Any) -> pd.DataFrame:
+    def query(
+        statement: Select[*tuple[Any, ...]], **kwargs: Any
+    ) -> pd.DataFrame:
         captured.append(statement)
         return pd.DataFrame()
 

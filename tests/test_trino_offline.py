@@ -65,12 +65,12 @@ class OfflineTrino(Trino):
         self.database = create_engine("sqlite://").execution_options(
             compiled_cache=None
         )
-        self.statements: list[Select[Any]] = []
+        self.statements: list[Select[*tuple[Any, ...]]] = []
         self.options: list[tuple[bool, bool]] = []
 
     def query(
         self,
-        query: str | TextClause | Select[Any],
+        query: str | TextClause | Select[*tuple[Any, ...]],
         cached: bool = True,
         compress: bool = False,
     ) -> pd.DataFrame:
