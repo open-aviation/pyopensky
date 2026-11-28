@@ -338,6 +338,118 @@ def test_plain_history_does_not_join_flights(offline: OfflineTrino) -> None:
     assert "flights_data4" not in str(offline.statements[-1])
 
 
+@pytest.mark.parametrize("routes", [None, ROUTES])
+def test_history_labeled_state_columns(
+    offline: OfflineTrino, routes: list[tuple[str, str]] | None
+) -> None:
+    result = offline.history(
+        START,
+        STOP,
+        routes=routes,
+        selected_columns=(
+            StateVectorsData4.time.label("observation_time"),
+            StateVectorsData4.icao24,
+        ),
+    )
+    assert result is not None
+    assert list(result.columns) == ["observation_time", "icao24"]
+    assert len(result) == (15 if routes is None else 4)
+    assert result.observation_time.notna().all()
+    if routes is None:
+        assert "flights_data4" not in str(offline.statements[-1])
+    else:
+        assert_one_join(offline)
+
+
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize("labeled", [False, True])
+def test_history_state_aggregate(
+    offline: OfflineTrino, routes: list[tuple[str, str]] | None, labeled: bool
+) -> None:
+    expression = func.count(StateVectorsData4.time)
+    result = offline.history(
+        START,
+        STOP,
+        routes=routes,
+        selected_columns=(
+            expression.label("samples") if labeled else expression,
+        ),
+    )
+    assert result is not None
+    assert result.iloc[:, 0].tolist() == [15 if routes is None else 4]
+    if routes is None:
+        assert "flights_data4" not in str(offline.statements[-1])
+    else:
+        assert_one_join(offline)
+
+
+@pytest.mark.parametrize("routes", [None, ROUTES])
+def test_history_labeled_flight_and_mixed_expressions(
+    offline: OfflineTrino, routes: list[tuple[str, str]] | None
+) -> None:
+    result = offline.history(
+        START,
+        STOP,
+        routes=routes,
+        selected_columns=(
+            FlightsData4.estdepartureairport.label("departure"),
+            func.coalesce(
+                FlightsData4.estarrivalairporthorizdistance, -1
+            ).label("distance"),
+            func.coalesce(FlightsData4.icao24, StateVectorsData4.icao24).label(
+                "identifier"
+            ),
+        ),
+    )
+    assert result is not None
+    assert len(result) == (10 if routes is None else 4)
+    assert set(result.distance) == (
+        {0, 100, 200, 300, 400} if routes is None else {0, 100}
+    )
+    assert set(result.identifier) == (
+        {f"a0000{i}" for i in range(5)}
+        if routes is None
+        else {"a00000", "a00001"}
+    )
+    assert_one_join(offline)
+
+
+@pytest.mark.parametrize("routes", [None, ROUTES])
+def test_history_flight_aggregate_enables_join(
+    offline: OfflineTrino, routes: list[tuple[str, str]] | None
+) -> None:
+    result = offline.history(
+        START,
+        STOP,
+        routes=routes,
+        selected_columns=(func.count(FlightsData4.firstseen).label("samples"),),
+    )
+    assert result is not None
+    assert result.samples.tolist() == [10 if routes is None else 4]
+    assert_one_join(offline)
+
+
+def test_history_independent_projection_does_not_enable_join(
+    offline: OfflineTrino,
+) -> None:
+    flights = (
+        select(func.count(FlightsData4.icao24))
+        .where(FlightsData4.day == START)
+        .scalar_subquery()
+    )
+    result = offline.history(
+        START,
+        STOP,
+        selected_columns=(StateVectorsData4.icao24, flights.label("flights")),
+    )
+    assert result is not None
+    assert len(result) == 15
+    assert result.flights.eq(5).all()
+    statement = offline.statements[-1]
+    assert len(statement.get_final_froms()) == 1
+    assert "JOIN" not in str(statement)
+
+
 def test_routes_keep_requested_time_window(offline: OfflineTrino) -> None:
     result = offline.history(
         "2025-01-01 02:00:05",

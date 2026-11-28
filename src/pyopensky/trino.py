@@ -46,6 +46,7 @@ from sqlalchemy.sql import (
     ClauseElement,
     ColumnElement,
     ColumnExpressionArgument,
+    SQLColumnExpression,
 )
 from sqlalchemy.sql.expression import text
 from sqlalchemy.sql.selectable import SelectBase, Subquery
@@ -686,7 +687,7 @@ class Trino(OpenSkyDBAPI):
         cached: bool = True,
         compress: bool = False,
         limit: int | None = None,
-        selected_columns: tuple[InstrumentedAttribute[Any] | str, ...] = (),
+        selected_columns: tuple[str | SQLColumnExpression[Any], ...] = (),
         **kwargs: Any,
     ) -> pd.DataFrame | None:
         """Get Traffic from the OpenSky Trino database.
@@ -716,8 +717,9 @@ class Trino(OpenSkyDBAPI):
             float** (west, south, east, north);
         :param selected_columns: specify the columns you want to retrieve. When
             empty, use all columns of the StateVectorsData4 table. You may
-            specify column names as strings or schema attributes, including
-            columns from the FlightsData4 table when a flight join is used.
+            specify strings, schema attributes or SQLAlchemy expressions such
+            as labels and functions. Flight-column expressions automatically
+            enable a flight join and are adapted to its bounded subquery.
 
         **Airports**
 
@@ -783,7 +785,7 @@ class Trino(OpenSkyDBAPI):
                 )
             )
             if isinstance(column, str)
-            else column.class_ is FlightsData4
+            else FlightsData4.__table__ in select(column).get_final_froms()
             for column in selected_columns
         )
         flight_query = None
@@ -934,14 +936,14 @@ class Trino(OpenSkyDBAPI):
                 transform_column(col) if isinstance(col, str) else col
                 for col in selected_columns
             ]
+            # Let SQLAlchemy normalize ORM descriptors and composed SQL
+            # expressions alike; neither .class_ nor __clause_element__ is
+            # part of every valid projection's interface.
+            projection = list(select(*columns).selected_columns)
             if flight_query is not None:
-                columns = [
-                    ClauseAdapter(flight_query).traverse(
-                        col.__clause_element__()
-                    )
-                    for col in columns
-                ]
-            stmt = stmt.with_only_columns(*columns)
+                adapter = ClauseAdapter(flight_query)
+                projection = [adapter.traverse(col) for col in projection]
+            stmt = stmt.with_only_columns(*projection)
 
         if limit is not None:
             stmt = stmt.limit(limit)
