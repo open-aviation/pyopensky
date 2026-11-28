@@ -70,6 +70,53 @@ Use ``with_only_columns()`` to reduce data transfer and improve query performanc
    - Schema attribute: ``StateVectorsData4.lat``
    - Qualified string: ``"StateVectorsData4.lat"`` or ``"FlightsData4.estdepartureairport"``
 
+Correlated flight subqueries
+----------------------------
+
+``history()`` and ``rawdata()`` adapt correlated references to
+``FlightsData4`` to their day-bounded flight subquery. An explicit
+``correlate(FlightsData4)`` also requests a flight join when no airport or route
+filter is present:
+
+.. code-block:: python
+
+    from sqlalchemy import select
+    from pyopensky.schema import FlightsData4
+    from pyopensky.trino import Trino
+
+    departure_matches = (
+        select(FlightsData4.icao24)
+        .where(FlightsData4.estdepartureairport == "LFBO")
+        .correlate(FlightsData4)
+        .exists()
+    )
+    df = Trino().history(
+        "2025-04-07 07:40", "2025-04-07 07:43",
+        departure_matches,
+        icao24="38ed1b",
+        selected_columns=("time", "icao24", "callsign"),
+    )
+
+The same adaptation applies to correlated expressions in
+``history(selected_columns=...)``. SQLAlchemy's implicit correlation is supported
+when an outer flight join already exists, and follows its immediate-SELECT scope
+rules. Explicit correlation may cross intervening SELECTs; UNION branches do not
+introduce another correlation scope. ``correlate_except()`` and
+``correlate(None)`` retain their SQLAlchemy meanings.
+
+Independent subqueries keep their own tables and filters. A local flight table
+shadows the outer binding; a differently aliased flight table does not. A flight
+table inside an explicit JOIN remains local, since correlation cannot remove
+just one side of that JOIN. Use aliases or explicit correlation targets when an
+inner and outer query both read the same tables.
+
+.. warning::
+
+   Time and partition bounds added by the convenience methods apply to their
+   own state-vector/raw-message scan and bounded flight join. They do not bound
+   independent subqueries or other inner-table scans you add. Supply appropriate
+   time and partition predicates for those scans yourself.
+
 Configuring Trino sessions
 ---------------------------
 

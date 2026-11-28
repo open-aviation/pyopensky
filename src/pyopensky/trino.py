@@ -30,6 +30,7 @@ from sqlalchemy import (
     Connection,
     CursorResult,
     Engine,
+    Join,
     Select,
     TextClause,
     and_,
@@ -51,7 +52,7 @@ from sqlalchemy.sql import (
 from sqlalchemy.sql.expression import text
 from sqlalchemy.sql.selectable import SelectBase, Subquery
 from sqlalchemy.sql.util import ClauseAdapter
-from sqlalchemy.sql.visitors import iterate, replacement_traverse
+from sqlalchemy.sql.visitors import replacement_traverse
 from tqdm import tqdm
 from trino.auth import JWTAuthentication, OAuth2Authentication
 from trino.exceptions import HttpError, TrinoQueryError
@@ -100,25 +101,94 @@ class Token(TypedDict):
     exp: int
 
 
-def _adapt_flight_conditions(
-    conditions: ColumnElement[bool], flight_query: Subquery
-) -> ColumnElement[bool]:
-    # An independent SELECT keeps its own flight table and time window.
-    subqueries = [
-        element
-        for element in iterate(conditions)
-        if isinstance(element, SelectBase)
-    ]
+def _contains_flight_table(from_clause: ClauseElement) -> bool:
+    """Find a local flight binding without entering aliases or subqueries."""
+    if from_clause.compare(FlightsData4.__table__):
+        return True
+    if isinstance(from_clause, Join):
+        return _contains_flight_table(
+            from_clause.left
+        ) or _contains_flight_table(from_clause.right)
+    return False
+
+
+def _flight_correlation(statement: Select[*tuple[Any, ...]]) -> bool | None:
+    """True/False for explicit correlation; None for automatic correlation."""
+    # SQLAlchemy exposes correlate()/correlate_except(), but no public
+    # correlation introspection API. Keep these reads isolated and tested.
+    if FlightsData4.__table__ in statement._correlate:
+        return True
+    if statement._correlate_except is not None:
+        return FlightsData4.__table__ not in statement._correlate_except
+    return None if statement._auto_correlate else False
+
+
+def _requires_flight_join(expression: SQLColumnExpression[Any]) -> bool:
+    statement = select(expression)
+    if FlightsData4.__table__ in statement.get_final_froms():
+        return True
+
+    def explicitly_correlated(element: ClauseElement) -> bool:
+        if isinstance(element, Select):
+            froms = element.get_final_froms()
+            if (
+                FlightsData4.__table__ in froms
+                and _flight_correlation(element) is True
+            ):
+                return True
+            if any(_contains_flight_table(table) for table in froms):
+                # A local binding shadows the outer flight table, including
+                # references correlated to this local table by deeper SELECTs.
+                return False
+        return any(
+            explicitly_correlated(child) for child in element.get_children()
+        )
+
+    return any(explicitly_correlated(col) for col in statement.selected_columns)
+
+
+def _adapt_flight_expression[T: ColumnElement[Any]](
+    expression: T, flight_query: Subquery
+) -> T:
+    """Adapt outer flight references without rewriting local flight bindings."""
     adapter = ClauseAdapter(flight_query)
 
-    def replace(element: ClauseElement, **kwargs: Any) -> ClauseElement | None:
-        return adapter.replace(element)
+    def adapt[U: ColumnElement[Any] | SelectBase](
+        root: U, immediate_outer: bool
+    ) -> U:
+        def replace(
+            element: ClauseElement, **kwargs: Any
+        ) -> ClauseElement | None:
+            node = element
+            if isinstance(node, SelectBase) and node is not root:
+                if isinstance(node, Select):
+                    froms = node.get_final_froms()
+                    if FlightsData4.__table__ in froms:
+                        correlation = _flight_correlation(node)
+                        correlated = correlation is True or (
+                            correlation is None
+                            and immediate_outer
+                            and len(froms) > 1
+                        )
+                        if not correlated:
+                            return node
+                    elif any(_contains_flight_table(table) for table in froms):
+                        # A JOIN containing FlightsData4 remains a local FROM;
+                        # correlation cannot remove just one side of that JOIN.
+                        return node
+                # Automatic correlation is immediate-only. Explicit correlation
+                # may cross intervening SELECTs with no local flight binding.
+                return adapt(
+                    node,
+                    immediate_outer if not isinstance(node, Select) else False,
+                )
+            return adapter.replace(node)
 
-    return replacement_traverse(
-        conditions,
-        {"stop_on": subqueries},
-        replace,
-    )
+        # Traversal preserves expression roles, but SQLAlchemy's annotations
+        # retain the input subtype only for ColumnElement, not Select.
+        return cast(U, replacement_traverse(root, {}, replace))
+
+    return adapt(expression, True)
 
 
 @contextlib.contextmanager
@@ -772,9 +842,8 @@ class Trino(OpenSkyDBAPI):
         airports_params = [airport, departure_airport, arrival_airport]
         count_airports_params = sum(x is not None for x in airports_params)
         conditions = and_(*args) if args else None
-        flight_conditions = conditions is not None and (
-            FlightsData4.__table__
-            in select(1).where(conditions).get_final_froms()
+        flight_conditions = conditions is not None and _requires_flight_join(
+            conditions
         )
         flight_columns = any(
             (
@@ -785,7 +854,7 @@ class Trino(OpenSkyDBAPI):
                 )
             )
             if isinstance(column, str)
-            else FlightsData4.__table__ in select(column).get_final_froms()
+            else _requires_flight_join(column)
             for column in selected_columns
         )
         flight_query = None
@@ -907,7 +976,7 @@ class Trino(OpenSkyDBAPI):
 
         if conditions is not None:
             if flight_query is not None:
-                conditions = _adapt_flight_conditions(conditions, flight_query)
+                conditions = _adapt_flight_expression(conditions, flight_query)
             stmt = stmt.where(conditions)
 
         stmt = stmt.where(
@@ -941,8 +1010,10 @@ class Trino(OpenSkyDBAPI):
             # part of every valid projection's interface.
             projection = list(select(*columns).selected_columns)
             if flight_query is not None:
-                adapter = ClauseAdapter(flight_query)
-                projection = [adapter.traverse(col) for col in projection]
+                projection = [
+                    _adapt_flight_expression(col, flight_query)
+                    for col in projection
+                ]
             stmt = stmt.with_only_columns(*projection)
 
         if limit is not None:
@@ -1357,9 +1428,8 @@ class Trino(OpenSkyDBAPI):
         airports_params = [airport, departure_airport, arrival_airport]
         count_airports_params = sum(x is not None for x in airports_params)
         conditions = and_(*args) if args else None
-        flight_conditions = conditions is not None and (
-            FlightsData4.__table__
-            in select(1).where(conditions).get_final_froms()
+        flight_conditions = conditions is not None and _requires_flight_join(
+            conditions
         )
         has_flights = (
             count_airports_params > 0
@@ -1511,7 +1581,7 @@ class Trino(OpenSkyDBAPI):
                 )
             )
             if conditions is not None:
-                conditions = _adapt_flight_conditions(conditions, flight_query)
+                conditions = _adapt_flight_expression(conditions, flight_query)
         if conditions is not None:
             stmt = stmt.where(conditions)
 

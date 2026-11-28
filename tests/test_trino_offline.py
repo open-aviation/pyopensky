@@ -1,5 +1,6 @@
 """Execute generated queries on synthetic data without OpenSky or its cache."""
 
+import re
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 from unittest.mock import patch
@@ -17,12 +18,16 @@ from sqlalchemy import (
     TextClause,
     create_engine,
     event,
+    false,
     func,
     insert,
+    literal,
     or_,
     select,
     tuple_,
 )
+from sqlalchemy.orm import aliased
+from sqlalchemy.sql import ColumnElement
 from trino.sqlalchemy.dialect import TrinoDialect
 
 import pandas as pd
@@ -752,3 +757,294 @@ def test_independent_flight_subquery_is_preserved(
     assert len(statement.get_final_froms()) == 1
     sql = str(statement.compile(dialect=TrinoDialect()))
     assert sql.count("FROM flights_data4") == (2 if has_join else 1)
+
+
+def flight_sample_count(mode: str) -> ColumnElement[int]:
+    samples = (
+        StateVectorsData4 if mode == "unaliased" else aliased(StateVectorsData4)
+    )
+    statement = select(func.count(samples.time)).where(
+        samples.icao24 == FlightsData4.icao24
+    )
+    if mode in ("explicit", "unaliased"):
+        statement = statement.correlate(FlightsData4)
+    elif mode == "except":
+        statement = statement.correlate_except(samples)
+    elif mode in (
+        "disabled",
+        "keep_flights",
+        "correlate_samples",
+        "auto_local",
+    ):
+        statement = statement.where(FlightsData4.day == START)
+        if mode == "disabled":
+            statement = statement.correlate(None)
+        elif mode == "keep_flights":
+            statement = statement.correlate_except(FlightsData4)
+        elif mode == "correlate_samples":
+            statement = statement.correlate(samples)
+    return statement.scalar_subquery()
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize("mode", ["explicit", "unaliased", "auto", "except"])
+def test_correlated_flight_condition(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+    mode: str,
+) -> None:
+    conditions = [flight_sample_count(mode) == 3]
+    if mode == "auto":
+        # Implicit correlation follows an existing outer flight reference;
+        # only explicit correlation requests a join on its own.
+        conditions.append(FlightsData4.day == START)
+    result = getattr(offline, method)(START, STOP, *conditions, routes=routes)
+    assert result is not None
+    assert len(result) == (10 if routes is None else 4)
+    if method == "history":
+        assert_one_join(offline)
+    else:
+        assert_raw_one_join(offline)
+
+
+def assert_raw_one_join(offline: OfflineTrino) -> None:
+    statement = offline.statements[-1]
+    assert len(statement.get_final_froms()) == 1
+    sql = str(statement.compile(dialect=TrinoDialect()))
+    assert sql.count("FROM flights_data4") == 1
+    assert "flights_data4.day >=" in sql
+    assert "rollcall_replies_data4.hour <" in sql
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize(
+    "mode", ["disabled", "keep_flights", "correlate_samples"]
+)
+def test_local_flight_binding_is_not_adapted(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+    mode: str,
+) -> None:
+    result = getattr(offline, method)(
+        START, STOP, flight_sample_count(mode) == 15, routes=routes
+    )
+    assert result is not None
+    assert len(result) == (15 if routes is None else 4)
+    sql = str(offline.statements[-1].compile(dialect=TrinoDialect()))
+    # The inner FROM lists samples first, then flights after a comma.
+    tables = re.findall(r"(?:FROM|JOIN|,)\s+flights_data4(?=\s|\)|,|$)", sql)
+    assert len(tables) == (1 if routes is None else 2)
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize("mode", ["explicit", "except"])
+def test_multilevel_explicit_flight_correlation(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+    mode: str,
+) -> None:
+    count = select(flight_sample_count(mode)).scalar_subquery()
+    result = getattr(offline, method)(START, STOP, count == 3, routes=routes)
+    assert result is not None
+    assert len(result) == (10 if routes is None else 4)
+    sql = str(offline.statements[-1].compile(dialect=TrinoDialect()))
+    assert sql.count("FROM flights_data4") == 1
+
+
+def add_past_flight(offline: OfflineTrino) -> None:
+    with offline.database.begin() as connection:
+        connection.execute(
+            insert(FlightsData4).values(
+                icao24="ffffff",
+                callsign="PAST",
+                firstseen="2024-01-01 01:00",
+                lastseen="2024-01-01 03:00",
+                day="2024-01-01",
+            )
+        )
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize("aliased_parent", [False, True])
+def test_parent_flight_binding_scope(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+    aliased_parent: bool,
+) -> None:
+    add_past_flight(offline)
+    # A local physical flight table shadows the root binding. A differently
+    # aliased flight table does not: explicit correlation crosses that scope.
+    past = aliased(FlightsData4) if aliased_parent else FlightsData4
+    parent = (
+        select(func.count(past.icao24))
+        .where(
+            past.day == "2024-01-01",
+            flight_sample_count("explicit") == (3 if aliased_parent else 0),
+        )
+        .scalar_subquery()
+    )
+    result = getattr(offline, method)(START, STOP, parent == 1, routes=routes)
+    assert result is not None
+    has_join = routes is not None or aliased_parent
+    assert len(result) == (4 if routes else 10 if has_join else 15)
+    sql = str(offline.statements[-1].compile(dialect=TrinoDialect()))
+    assert sql.count("FROM flights_data4") == (2 if has_join else 1)
+
+
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize("mode", ["explicit", "auto", "except"])
+def test_correlated_flight_projection(
+    offline: OfflineTrino,
+    routes: list[tuple[str, str]] | None,
+    mode: str,
+) -> None:
+    conditions = (FlightsData4.day == START,) if mode == "auto" else ()
+    result = offline.history(
+        START,
+        STOP,
+        *conditions,
+        routes=routes,
+        selected_columns=(
+            StateVectorsData4.icao24,
+            flight_sample_count(mode).label("samples"),
+        ),
+    )
+    assert result is not None
+    assert len(result) == (10 if routes is None else 4)
+    assert result.samples.eq(3).all()
+    assert_one_join(offline)
+
+
+@pytest.mark.parametrize("routes", [None, ROUTES])
+def test_independent_flight_projection_with_join(
+    offline: OfflineTrino,
+    routes: list[tuple[str, str]] | None,
+) -> None:
+    add_past_flight(offline)
+    past = (
+        select(func.count(FlightsData4.icao24))
+        .where(FlightsData4.day == "2024-01-01")
+        .scalar_subquery()
+    )
+    result = offline.history(
+        START,
+        STOP,
+        routes=routes,
+        selected_columns=(StateVectorsData4.icao24, past.label("past")),
+    )
+    assert result is not None
+    assert len(result) == (15 if routes is None else 4)
+    assert result.past.eq(1).all()
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize("direct", [False, True])
+def test_correlated_flight_exists(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+    direct: bool,
+) -> None:
+    if direct:
+        statement = select(FlightsData4.icao24).where(
+            FlightsData4.estdepartureairport == "KJFK"
+        )
+    else:
+        samples = aliased(StateVectorsData4)
+        statement = select(samples.icao24).where(
+            samples.icao24 == FlightsData4.icao24,
+            samples.time > FlightsData4.lastseen,
+            FlightsData4.estdepartureairport == "KJFK",
+        )
+    condition = statement.correlate(FlightsData4).exists()
+    result = getattr(offline, method)(START, STOP, condition, routes=routes)
+    assert result is not None
+    assert set(result.icao24) == (
+        {"a00000", "a00002"} if routes is None else {"a00000"}
+    )
+    sql = str(offline.statements[-1].compile(dialect=TrinoDialect()))
+    assert sql.count("FROM flights_data4") == 1
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+@pytest.mark.parametrize("mode", ["explicit", "auto", "except"])
+def test_correlated_union_branches(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+    mode: str,
+) -> None:
+    samples = aliased(StateVectorsData4)
+    branch = select(samples.icao24).where(
+        samples.icao24 == FlightsData4.icao24,
+        FlightsData4.estdepartureairport == "KJFK",
+    )
+    if mode == "explicit":
+        branch = branch.correlate(FlightsData4)
+    elif mode == "except":
+        branch = branch.correlate_except(samples)
+    condition = branch.union_all(
+        select(literal("none")).where(false())
+    ).exists()
+    outer = (FlightsData4.day == START,) if mode == "auto" else ()
+    result = getattr(offline, method)(
+        START, STOP, condition, *outer, routes=routes
+    )
+    assert result is not None
+    assert set(result.icao24) == (
+        {"a00000", "a00002"} if routes is None else {"a00000"}
+    )
+    sql = str(offline.statements[-1].compile(dialect=TrinoDialect()))
+    assert sql.count("FROM flights_data4") == 1
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+def test_local_flight_join_is_not_partially_correlated(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+) -> None:
+    # correlate(FlightsData4) cannot remove one side of an explicit JOIN.
+    local = (
+        select(func.count(StateVectorsData4.time))
+        .select_from(StateVectorsData4)
+        .join(FlightsData4, StateVectorsData4.icao24 == FlightsData4.icao24)
+        .where(FlightsData4.day == START)
+        .correlate(FlightsData4)
+        .scalar_subquery()
+    )
+    result = getattr(offline, method)(START, STOP, local == 15, routes=routes)
+    assert result is not None
+    assert len(result) == (15 if routes is None else 4)
+    sql = str(offline.statements[-1].compile(dialect=TrinoDialect()))
+    tables = re.findall(r"(?:FROM|JOIN|,)\s+flights_data4(?=\s|\)|,|$)", sql)
+    assert len(tables) == (1 if routes is None else 2)
+
+
+@pytest.mark.parametrize("method", ["history", "rawdata"])
+@pytest.mark.parametrize("routes", [None, ROUTES])
+def test_implicit_correlation_does_not_cross_select_scopes(
+    offline: OfflineTrino,
+    method: str,
+    routes: list[tuple[str, str]] | None,
+) -> None:
+    # The intermediate SELECT has no flight binding. Automatic correlation
+    # must not reach across it to the root's bounded flight subquery.
+    nested = select(flight_sample_count("auto_local")).scalar_subquery()
+    result = getattr(offline, method)(START, STOP, nested == 15, routes=routes)
+    assert result is not None
+    assert len(result) == (15 if routes is None else 4)
+    sql = str(offline.statements[-1].compile(dialect=TrinoDialect()))
+    tables = re.findall(r"(?:FROM|JOIN|,)\s+flights_data4(?=\s|\)|,|$)", sql)
+    assert len(tables) == (1 if routes is None else 2)
