@@ -220,10 +220,43 @@ callsign. These modes cannot be combined. Conditions on the raw table can
 further restrict any mode. Its existing raw-column output is preserved.
 
 
+Source-specific history queries
+-------------------------------
+
+``history_adsc()``, ``history_mlat()`` and ``history_df18()`` follow the
+supported parts of ``history()``'s signature: time bounds, SQLAlchemy conditions,
+identifier filters, geographic bounds, caching, compression, row limits and
+``selected_columns``. Each call submits one query; there is no automatic
+resampling, deduplication, trajectory reconstruction or unit conversion.
+
+``start`` is inclusive and ``stop`` exclusive, defaulting to one day after
+``start``. Every query constrains both observation time and hourly partitions.
+Empty results return ``None``. Geographic bounds accept a (west, south, east,
+north) tuple, a bounds-bearing object, or a Nominatim place name (cartes extra).
+A bound excludes rows without coordinates.
+
+Single-string identifier/callsign filters support SQL wildcards; list filters
+select exact values. ``selected_columns`` accepts mapped names, schema
+attributes and SQLAlchemy expressions, including labels and functions. Names
+may be qualified with the source model's class name. Conditions and selected
+columns must refer to the queried source; implicit cross joins are rejected.
+Use ``query()`` for explicit joins or access to additional source tables.
+
+Receiver serials, airport/route joins and flight time buffers are not supported.
+Unknown keyword arguments raise ``TypeError`` rather than being ignored.
+
+.. warning::
+
+   Values are returned in the units stored in Trino. Similar signatures do not
+   imply identical measurement units across sources. PyOpenSky does not convert
+   these results to match ``history()``; traffic integrations must handle each
+   source's units and available fields explicitly.
+
+
 DF18 message observations
 --------------------------
 
-Use ``df18_messages()`` to retrieve flat decoded DF18 observations. DF18
+Use ``history_df18()`` to retrieve flat decoded DF18 observations. DF18
 includes non-transponder ADS-B, TIS-B and ADS-R; it is not exclusively a
 rebroadcast format. Preserve ``cf`` and ``addresstype`` when interpreting
 ``address``, which is not necessarily an ICAO24 aircraft identifier.
@@ -232,7 +265,7 @@ rebroadcast format. Preserve ``cf`` and ``addresstype`` when interpreting
 
     from pyopensky.trino import Trino
 
-    df = Trino().df18_messages(
+    df = Trino().history_df18(
         "2026-04-29 15:00Z",
         "2026-04-29 15:05Z",
         control_field=[0, 2, 6],
@@ -246,9 +279,16 @@ and data access are separate from production.
 
 The method returns all columns from ``df18_data4``, including fields not yet
 represented by the experimental ``Df18Data4`` model in
-``pyopensky.schema_dev``. Additional conditions can use that model's columns.
-``address`` and ``message_kind`` accept a string or list of strings, with SQL
-wildcards. ``control_field`` accepts an integer or iterable of integers.
+``pyopensky.schema_dev``. Additional conditions and selected columns can use
+that model's columns. ``address``, ``callsign`` and ``message_kind`` accept a
+string or list of strings. ``control_field`` accepts an integer or iterable of
+integers. Callsign comparisons use the DF18 model's ADS-B padding rules.
+
+The observation time column is ``mintime``, not ``time``. All message kinds are
+included by default; applying geographic bounds restricts the result to
+position-bearing observations. Identifiers remain named ``address``, not
+``icao24``, because their meaning depends on ``cf`` and ``addresstype``.
+This method replaces the unreleased ``df18_messages()`` name without an alias.
 
 Queries constrain both message time and hourly partitions. ``start`` is
 inclusive and ``stop`` is exclusive; omitting ``stop`` selects one day after
@@ -257,7 +297,7 @@ and row-limit options are supported.
 
 
 ADS-C and MLAT observations
---------------------------
+---------------------------
 
 The following models in ``pyopensky.schema`` expose readsb observations:
 
@@ -266,17 +306,44 @@ The following models in ``pyopensky.schema`` expose readsb observations:
 - ``ReadsbMlatState``: the sparse ``readsb_mlat_state`` table;
 - ``ReadsbMlatStateVectors``: its ``readsb_mlat_sv`` position view.
 
-Use these models with ``Trino.query()`` and SQLAlchemy. They do not change the
-source selected by ``history()`` or extend the raw-message ``rawdata()`` API.
+``history_adsc()`` uses the simplified ADS-C view, returning its ten columns
+by default. ``history_mlat()`` uses the five-column MLAT position view. They do
+not change the source selected by ``history()`` or extend ``rawdata()``.
+
+.. code-block:: python
+
+    from pyopensky.trino import Trino
+
+    trino = Trino()
+    adsc = trino.history_adsc(
+        "2026-11-01 12:00Z",
+        "2026-11-01 13:00Z",
+        callsign="AFR%",
+        selected_columns=("time", "icao24", "lat", "lon", "baroaltitude"),
+    )
+    mlat = trino.history_mlat(
+        "2026-11-01 12:00Z",
+        "2026-11-01 13:00Z",
+        bounds=(1.0, 48.0, 3.0, 50.0),
+    )
+
+MLAT has no callsign filter because the source contains no callsign. Use
+``ReadsbAdscStateVectors`` or ``ReadsbMlatStateVectors`` for additional SQLAlchemy
+conditions and selected-column expressions.
+
+For full source payloads, including message counters, provenance and ADS-C
+freshness fields, query ``ReadsbAdscState`` or ``ReadsbMlatState`` directly.
+The helpers filter the stored observation timestamp; they do not subtract
+``seen_pos`` to reconstruct a position-measurement timestamp.
 Constrain both observation time and hourly partitions:
 
 .. code-block:: python
 
     from sqlalchemy import select
-    from pyopensky.schema import ReadsbAdscStateVectors
+    from pyopensky.schema import ReadsbAdscState
     from pyopensky.trino import Trino
 
-    adsc = ReadsbAdscStateVectors
+    adsc = ReadsbAdscState
     start = "2026-11-01 12:00Z"
     stop = "2026-11-01 13:00Z"
     statement = select(adsc).where(

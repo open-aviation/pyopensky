@@ -62,6 +62,7 @@ from .config import cache_path, trino_password, trino_username
 from .schema import (
     AcasData4,
     AllcallRepliesData4,
+    Base,
     FlarmRaw,
     FlightsData4,
     FlightsData5,
@@ -69,6 +70,8 @@ from .schema import (
     OperationalStatusData4,
     PositionData4,
     RawTable,
+    ReadsbAdscStateVectors,
+    ReadsbMlatStateVectors,
     RollcallRepliesData4,
     StateVectorsData4,
     VelocityData4,
@@ -504,7 +507,7 @@ class Trino(OpenSkyDBAPI):
         self,
         stmt: Select[Any],
         value: str | list[str] | None,
-        *attr: InstrumentedAttribute[str],
+        *attr: InstrumentedAttribute[str] | InstrumentedAttribute[str | None],
     ) -> Select[Any]:
         if len(attr) == 0:
             return stmt
@@ -955,6 +958,184 @@ class Trino(OpenSkyDBAPI):
 
         return res
 
+    def _history_query(
+        self,
+        stmt: Select[Any],
+        Table: Type[Base],
+        time_column: InstrumentedAttribute[Any],
+        start: timelike,
+        stop: timelike | None,
+        *,
+        bounds: (str | HasBounds | tuple[float, float, float, float] | None),
+        cached: bool,
+        compress: bool,
+        limit: int | None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ],
+    ) -> pd.DataFrame | None:
+        """Apply source-independent history filters without changing units."""
+        start_ts = to_datetime(start)
+        stop_ts = (
+            to_datetime(stop)
+            if stop is not None
+            else start_ts + pd.Timedelta("1D")
+        )
+        table = Table.__table__
+        stmt = stmt.where(
+            time_column >= start_ts,
+            time_column < stop_ts,
+            table.c.hour >= start_ts.floor("1h"),
+            table.c.hour < stop_ts.ceil("1h"),
+        )
+
+        if bounds is not None:
+            if isinstance(bounds, str):
+                from cartes.osm import Nominatim
+
+                place = Nominatim.search(bounds)
+                if place is None:
+                    raise RuntimeError(f"'{bounds}' not found on Nominatim")
+                bounds = cast(HasBounds, place)
+            if hasattr(bounds, "bounds"):
+                west, south, east, north = getattr(bounds, "bounds")
+            else:
+                assert isinstance(bounds, tuple)
+                west, south, east, north = bounds
+            stmt = stmt.where(
+                table.c.lon >= west,
+                table.c.lon <= east,
+                table.c.lat >= south,
+                table.c.lat <= north,
+            )
+
+        if selected_columns:
+            columns = []
+            for column in selected_columns:
+                if isinstance(column, str):
+                    name = column
+                    if "." in name:
+                        prefix, name = name.split(".", 1)
+                        if prefix not in (Table.__name__, table.name):
+                            raise ValueError(f"Unknown column: {column}")
+                    if name not in table.c:
+                        raise ValueError(f"Unknown column: {column}")
+                    column = table.c[name]
+                columns.append(column)
+            stmt = stmt.with_only_columns(*columns)
+
+        # An accidental reference to another schema must not introduce an
+        # implicit, unbounded cross join. Explicit subqueries remain valid.
+        sources = stmt.get_final_froms()
+        if len(sources) != 1 or not sources[0].is_derived_from(table):
+            raise ValueError(
+                f"Conditions and selected_columns must refer to "
+                f"{Table.__name__}; use query() for joins"
+            )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        result = self.query(stmt, cached=cached, compress=compress)
+        return None if result.empty else result
+
+    def history_adsc(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: ColumnExpressionArgument[bool],
+        callsign: str | list[str] | None = None,
+        icao24: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ] = (),
+    ) -> pd.DataFrame | None:
+        """Download ADS-C observations from readsb_adsc_sv in stored units.
+
+        The signature follows history(), without receiver or flight-join
+        options. start is inclusive, stop exclusive; stop defaults to one day
+        after start. Both observation time and hourly partitions are bounded.
+        Results are DataFrames, or None when no observations match.
+
+        No unit conversion is performed: velocity is in knots, baroaltitude
+        in feet and vertrate in feet/minute, unlike history()'s SI values.
+        time remains fractional epoch seconds. Callsigns retain stored
+        whitespace; filters do not add ADS-B padding. Bounds use west, south,
+        east, north, a bounds-bearing object, or a Nominatim place name.
+
+        selected_columns accepts names, attributes and SQLAlchemy expressions
+        for ReadsbAdscStateVectors. Additional conditions go through args.
+        The full source payload, including freshness fields such as seen_pos,
+        is available separately with query() and ReadsbAdscState.
+        """
+        stmt = select(ReadsbAdscStateVectors).where(*args)
+        stmt = self.stmt_where_str(
+            stmt, callsign, ReadsbAdscStateVectors.callsign
+        )
+        stmt = self.stmt_where_str(stmt, icao24, ReadsbAdscStateVectors.icao24)
+        return self._history_query(
+            stmt,
+            ReadsbAdscStateVectors,
+            ReadsbAdscStateVectors.time,
+            start,
+            stop,
+            bounds=bounds,
+            cached=cached,
+            compress=compress,
+            limit=limit,
+            selected_columns=selected_columns,
+        )
+
+    def history_mlat(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: ColumnExpressionArgument[bool],
+        icao24: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ] = (),
+    ) -> pd.DataFrame | None:
+        """Download sparse readsb_mlat_sv positions without unit conversion.
+
+        Like history_adsc(), queries use inclusive start, exclusive stop
+        (defaulting to one day later), and bounded hourly partitions. time
+        remains fractional epoch seconds. Returns a DataFrame or None.
+
+        Only time, icao24, lat, lon and hour are available. No altitude,
+        callsign or velocity is synthesized. Bounds, selected_columns and
+        SQLAlchemy conditions follow history_adsc(), using the
+        ReadsbMlatStateVectors model. Receiver and flight-join options are
+        not supported. Query ReadsbMlatState for the source message counter.
+        """
+        stmt = self.stmt_where_str(
+            select(ReadsbMlatStateVectors).where(*args),
+            icao24,
+            ReadsbMlatStateVectors.icao24,
+        )
+        return self._history_query(
+            stmt,
+            ReadsbMlatStateVectors,
+            ReadsbMlatStateVectors.time,
+            start,
+            stop,
+            bounds=bounds,
+            cached=cached,
+            compress=compress,
+            limit=limit,
+            selected_columns=selected_columns,
+        )
+
     def flarm(
         self,
         start: timelike,
@@ -1012,75 +1193,75 @@ class Trino(OpenSkyDBAPI):
 
         return res
 
-    def df18_messages(
+    def history_df18(
         self,
         start: timelike,
         stop: timelike | None = None,
         *args: ColumnExpressionArgument[bool],
+        callsign: str | list[str] | None = None,
         address: str | list[str] | None = None,
         control_field: int | Iterable[int] | None = None,
         message_kind: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
         cached: bool = True,
         compress: bool = False,
         limit: int | None = None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ] = (),
     ) -> pd.DataFrame | None:
-        """Download flat decoded DF18 message observations.
+        """Download decoded DF18 observations in the units stored in Trino.
 
-        Use the default client for production or
-        ``Trino(host="trino.dev.opensky-network.org")`` for development.
-        The model remains in :mod:`pyopensky.schema_dev` while the schema is
-        experimental. All table columns are returned, including columns not
-        yet represented by the model.
+        Like history_adsc(), queries bound time and hourly partitions and
+        return a DataFrame or None. start is inclusive, stop exclusive and
+        defaults to one day after start. The time column is mintime, not time.
+        No trajectory reconstruction or unit conversion is performed.
 
-        DF18 includes non-transponder ADS-B, TIS-B and ADS-R. Preserve the
-        control field and address type when interpreting observations: an
-        address is not necessarily an ICAO24 aircraft identifier.
+        DF18 includes non-transponder ADS-B, TIS-B and ADS-R. The address
+        filter is deliberately not named icao24: preserve cf and addresstype
+        when interpreting identifiers. Bounds restrict position-bearing rows
+        and exclude observations without coordinates. All message kinds are
+        included unless explicitly filtered.
 
-        ``start`` is inclusive and ``stop`` is exclusive, defaulting to one
-        day after start. Both message time and hourly partitions are bounded.
-        ``address`` and ``message_kind`` accept strings or lists of strings
-        (SQL wildcards accepted); ``control_field`` accepts an integer or an
-        iterable of integers. Additional SQLAlchemy conditions restrict the
-        result further. Returns None when no observations match.
+        address, callsign and message_kind accept strings or lists of strings;
+        single strings support SQL wildcards. control_field accepts an integer
+        or an iterable of integers. Callsign comparisons use the DF18 model's
+        ADS-B padding rules. selected_columns accepts mapped names, attributes
+        and SQLAlchemy expressions for Df18Data4; the default returns every
+        server column, including fields not yet modeled in schema_dev.
+
+        Use Trino() for production or configure the development host. Receiver
+        and flight-join options are not supported. This replaces the
+        unreleased df18_messages() name without a compatibility alias.
         """
         from .schema_dev import Df18Data4
 
-        start_ts = to_datetime(start)
-        stop_ts = (
-            to_datetime(stop)
-            if stop is not None
-            else start_ts + pd.Timedelta("1D")
-        )
-
-        # SELECT * intentionally returns columns not yet represented by the
-        # tentative model in schema_dev.py.
-        stmt = (
-            select(literal_column("*"))
-            .select_from(Df18Data4)
-            .where(
-                Df18Data4.mintime >= start_ts,
-                Df18Data4.mintime < stop_ts,
-                Df18Data4.hour >= start_ts.floor("1h"),
-                Df18Data4.hour < stop_ts.ceil("1h"),
-            )
-        )
+        # Keep every server column by default while the model is experimental.
+        stmt = select(literal_column("*")).select_from(Df18Data4).where(*args)
+        stmt = self.stmt_where_str(stmt, callsign, Df18Data4.callsign)
         stmt = self.stmt_where_str(stmt, address, Df18Data4.address)
         stmt = self.stmt_where_str(stmt, message_kind, Df18Data4.msgkind)
-
         if control_field is not None:
-            control_fields = (
+            values = (
                 [control_field]
                 if isinstance(control_field, int)
                 else list(control_field)
             )
-            stmt = stmt.where(Df18Data4.cf.in_(control_fields))
-        for condition in args:
-            stmt = stmt.where(condition)
-        if limit is not None:
-            stmt = stmt.limit(limit)
-
-        result = self.query(stmt, cached=cached, compress=compress)
-        return None if result.shape[0] == 0 else result
+            stmt = stmt.where(Df18Data4.cf.in_(values))
+        return self._history_query(
+            stmt,
+            Df18Data4,
+            Df18Data4.mintime,
+            start,
+            stop,
+            bounds=bounds,
+            cached=cached,
+            compress=compress,
+            limit=limit,
+            selected_columns=selected_columns,
+        )
 
     def rawdata(
         self,

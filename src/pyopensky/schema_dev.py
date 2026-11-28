@@ -24,7 +24,7 @@ class Df18Data4(Base):
 
     It contains stable/useful columns identified during the first analysis, not
     the full experimental schema.
-    :meth:`pyopensky.trino.Trino.df18_messages` issues ``SELECT *`` so downloads
+    :meth:`pyopensky.trino.Trino.history_df18` issues ``SELECT *`` so downloads
     still include every column exposed by the compatibility view.
     """
 

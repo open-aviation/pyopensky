@@ -108,6 +108,9 @@ trino = Trino()
 trino.flightlist(start, stop, *, airport, callsign, icao24)
 trino.rawdata(start, stop, *, callsign, icao24, bounds)
 trino.history(start, stop, *, callsign, icao24, bounds)
+trino.history_adsc(start, stop, *, callsign, icao24, bounds)
+trino.history_mlat(start, stop, *, icao24, bounds)
+trino.history_df18(start, stop, *, address, control_field, message_kind, bounds)
 trino.rebuild(start, stop, *, icao24, bounds)
 ```
 
@@ -127,6 +130,13 @@ The same `routes` filter is available in `flightlist()` for metadata queries and
 `rawdata()` for raw messages.
 `history()` clips trajectories to the requested time window, including flights
 that cross midnight.
+
+The source-specific `history_adsc()`, `history_mlat()` and `history_df18()`
+methods return the units stored in Trino, without conversion or trajectory
+reconstruction. In particular, ADS-C uses knots, feet and feet/minute rather
+than the SI units returned by `history()`. MLAT has no altitude, velocity or
+callsign; DF18 identifiers are `address` values and are not always ICAO24 codes.
+See the documentation for supported filters and source-specific columns.
 
 Optional Trino session settings apply to all queries on a client. For selective
 flight joins whose filtered flight table fits in each worker's memory:

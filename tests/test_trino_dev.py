@@ -17,7 +17,7 @@ def test_development_host_is_configurable() -> None:
     assert trino.engine().url.database == "minio/osky"
 
 
-def test_df18_messages_builds_partition_bounded_flat_query(
+def test_history_df18_builds_partition_bounded_flat_query(
     monkeypatch: Any,
 ) -> None:
     trino = Trino(host="trino.dev.opensky-network.org")
@@ -30,7 +30,7 @@ def test_df18_messages_builds_partition_bounded_flat_query(
         return pd.DataFrame({"rawmsg": ["90" + "0" * 26]})
 
     monkeypatch.setattr(trino, "query", fake_query)
-    result = trino.df18_messages(
+    result = trino.history_df18(
         "2026-04-29 15:05Z",
         "2026-04-29 15:10Z",
         address="ABCDEF",
@@ -60,7 +60,7 @@ def test_df18_messages_builds_partition_bounded_flat_query(
     "host", ["trino.opensky-network.org", "trino.dev.opensky-network.org"]
 )
 @pytest.mark.parametrize("control_field", [None, 0, [0, 2], (0, 6)])
-def test_df18_messages_defaults_and_filters(
+def test_history_df18_defaults_and_filters(
     host: str,
     control_field: int | Iterable[int] | None,
     monkeypatch: pytest.MonkeyPatch,
@@ -74,7 +74,7 @@ def test_df18_messages_defaults_and_filters(
 
     monkeypatch.setattr(client, "query", query)
     assert (
-        client.df18_messages(
+        client.history_df18(
             "2026-04-29 15:05Z",
             None,
             Df18Data4.surface.is_(True),
