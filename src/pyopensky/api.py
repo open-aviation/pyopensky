@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, TypeVar
-
-from typing_extensions import Protocol
+from typing import Any, Callable, Iterable, Protocol, TypeVar
 
 import pandas as pd
 
@@ -55,6 +53,55 @@ class OpenSkyDBAPI(Protocol):
         compress: bool = False,
         limit: int | None = None,
         **kwargs: Any,
+    ) -> pd.DataFrame | None: ...
+
+    def history_adsc(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: Any,
+        callsign: str | list[str] | None = None,
+        icao24: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[Any, ...] = (),
+    ) -> pd.DataFrame | None: ...
+
+    def history_mlat(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: Any,
+        icao24: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[Any, ...] = (),
+    ) -> pd.DataFrame | None: ...
+
+    def history_df18(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: Any,
+        callsign: str | list[str] | None = None,
+        address: str | list[str] | None = None,
+        control_field: int | Iterable[int] | None = None,
+        message_kind: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[Any, ...] = (),
     ) -> pd.DataFrame | None: ...
 
     def rawdata(

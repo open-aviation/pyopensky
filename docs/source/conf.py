@@ -28,6 +28,11 @@ extensions = [
 templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
+# Keep SQLAlchemy's recursive alias readable without resolving its private _T.
+autodoc_type_aliases = {
+    "ColumnExpressionArgument": "sqlalchemy.sql.ColumnExpressionArgument",
+}
+
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output

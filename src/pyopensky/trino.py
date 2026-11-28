@@ -1,12 +1,26 @@
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import logging
+import signal
+import sys
+import threading
 import time
+from collections.abc import Generator
+from datetime import timedelta
 from multiprocessing.pool import ThreadPool
 from operator import or_
-from typing import Any, Iterable, Mapping, Type, TypedDict, cast
+from typing import (
+    Any,
+    Iterable,
+    Literal,
+    Mapping,
+    Type,
+    TypedDict,
+    cast,
+)
 
 import httpcore
 import httpx
@@ -16,11 +30,13 @@ from sqlalchemy import (
     Connection,
     CursorResult,
     Engine,
+    Join,
     Select,
     TextClause,
     and_,
     create_engine,
     func,
+    literal_column,
     select,
     tuple_,
 )
@@ -31,14 +47,15 @@ from sqlalchemy.sql import (
     ClauseElement,
     ColumnElement,
     ColumnExpressionArgument,
+    SQLColumnExpression,
 )
 from sqlalchemy.sql.expression import text
 from sqlalchemy.sql.selectable import SelectBase, Subquery
 from sqlalchemy.sql.util import ClauseAdapter
-from sqlalchemy.sql.visitors import iterate, replacement_traverse
+from sqlalchemy.sql.visitors import replacement_traverse
 from tqdm import tqdm
 from trino.auth import JWTAuthentication, OAuth2Authentication
-from trino.exceptions import TrinoQueryError
+from trino.exceptions import HttpError, TrinoQueryError
 from trino.sqlalchemy import URL
 
 import pandas as pd
@@ -46,18 +63,15 @@ import pandas as pd
 from .api import HasBounds, OpenSkyDBAPI
 from .config import cache_path, trino_password, trino_username
 from .schema import (
-    AcasData4,
-    AllcallRepliesData4,
+    Base,
     FlarmRaw,
     FlightsData4,
     FlightsData5,
-    IdentificationData4,
-    OperationalStatusData4,
-    PositionData4,
     RawTable,
+    ReadsbAdscStateVectors,
+    ReadsbMlatStateVectors,
     RollcallRepliesData4,
     StateVectorsData4,
-    VelocityData4,
 )
 from .time import timelike, to_datetime
 
@@ -87,31 +101,135 @@ class Token(TypedDict):
     exp: int
 
 
-def _adapt_flight_conditions(
-    conditions: ColumnElement[bool], flight_query: Subquery
-) -> ColumnElement[bool]:
-    # An independent SELECT keeps its own flight table and time window.
-    subqueries = [
-        element
-        for element in iterate(conditions)
-        if isinstance(element, SelectBase)
-    ]
+def _contains_flight_table(from_clause: ClauseElement) -> bool:
+    """Find a local flight binding without entering aliases or subqueries."""
+    if from_clause.compare(FlightsData4.__table__):
+        return True
+    if isinstance(from_clause, Join):
+        return _contains_flight_table(
+            from_clause.left
+        ) or _contains_flight_table(from_clause.right)
+    return False
+
+
+def _flight_correlation(statement: Select[*tuple[Any, ...]]) -> bool | None:
+    """True/False for explicit correlation; None for automatic correlation."""
+    # SQLAlchemy exposes correlate()/correlate_except(), but no public
+    # correlation introspection API. Keep these reads isolated and tested.
+    if FlightsData4.__table__ in statement._correlate:
+        return True
+    if statement._correlate_except is not None:
+        return FlightsData4.__table__ not in statement._correlate_except
+    return None if statement._auto_correlate else False
+
+
+def _requires_flight_join(expression: SQLColumnExpression[Any]) -> bool:
+    statement = select(expression)
+    if FlightsData4.__table__ in statement.get_final_froms():
+        return True
+
+    def explicitly_correlated(element: ClauseElement) -> bool:
+        if isinstance(element, Select):
+            froms = element.get_final_froms()
+            if (
+                FlightsData4.__table__ in froms
+                and _flight_correlation(element) is True
+            ):
+                return True
+            if any(_contains_flight_table(table) for table in froms):
+                # A local binding shadows the outer flight table, including
+                # references correlated to this local table by deeper SELECTs.
+                return False
+        return any(
+            explicitly_correlated(child) for child in element.get_children()
+        )
+
+    return any(explicitly_correlated(col) for col in statement.selected_columns)
+
+
+def _adapt_flight_expression[T: ColumnElement[Any]](
+    expression: T, flight_query: Subquery
+) -> T:
+    """Adapt outer flight references without rewriting local flight bindings."""
     adapter = ClauseAdapter(flight_query)
 
-    def replace(element: ClauseElement, **kwargs: Any) -> ClauseElement | None:
-        return adapter.replace(element)
+    def adapt[U: ColumnElement[Any] | SelectBase](
+        root: U, immediate_outer: bool
+    ) -> U:
+        def replace(
+            element: ClauseElement, **kwargs: Any
+        ) -> ClauseElement | None:
+            node = element
+            if isinstance(node, SelectBase) and node is not root:
+                if isinstance(node, Select):
+                    froms = node.get_final_froms()
+                    if FlightsData4.__table__ in froms:
+                        correlation = _flight_correlation(node)
+                        correlated = correlation is True or (
+                            correlation is None
+                            and immediate_outer
+                            and len(froms) > 1
+                        )
+                        if not correlated:
+                            return node
+                    elif any(_contains_flight_table(table) for table in froms):
+                        # A JOIN containing FlightsData4 remains a local FROM;
+                        # correlation cannot remove just one side of that JOIN.
+                        return node
+                # Automatic correlation is immediate-only. Explicit correlation
+                # may cross intervening SELECTs with no local flight binding.
+                return adapt(
+                    node,
+                    immediate_outer if not isinstance(node, Select) else False,
+                )
+            return adapter.replace(node)
 
-    return replacement_traverse(
-        conditions,
-        {"stop_on": subqueries},
-        replace,
-    )
+        # Traversal preserves expression roles, but SQLAlchemy's annotations
+        # retain the input subtype only for ColumnElement, not Select.
+        return cast(U, replacement_traverse(root, {}, replace))
+
+    return adapt(expression, True)
+
+
+@contextlib.contextmanager
+def _terminate_as_exit() -> Generator[None, None, None]:
+    """While a query runs, turn SIGTERM into SystemExit.
+
+    By default, SIGTERM (``kill``) ends Python at once, without unwinding: the
+    query would then keep running on the Trino server. As an exception, it
+    lets the query be cancelled first. Only from the main thread, and only if
+    no other handler is set; the default handler is restored afterwards.
+    """
+    if (
+        threading.current_thread() is not threading.main_thread()
+        or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL
+    ):
+        yield
+        return
+
+    def handler(signum: int, frame: Any) -> None:
+        # further SIGTERMs (e.g. forwarded by `uv run`, or `pkill -f` hitting
+        # both processes) must not interrupt the cancellation
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 class Trino(OpenSkyDBAPI):
-    """Wrapper to OpenSky Trino database
+    """Wrapper to OpenSky Trino database.
 
-    Credentials are fetched from the configuration file.
+    Credentials are fetched from the configuration file. The default host is
+    the production service; pass ``host="trino.dev.opensky-network.org"`` to
+    access the development service. Other catalogs and schemas can also be
+    selected. Authentication defaults to JWT with an OAuth fallback on the
+    production host, and OAuth on other hosts. Use ``auth`` to override this.
+
+    Result caches are isolated by host, catalog and schema.
 
     All methods return standard structures. When calls are made from the traffic
     library, they return advanced structures.
@@ -125,8 +243,18 @@ class Trino(OpenSkyDBAPI):
     _token: Token | None = None
 
     def __init__(
-        self, *, session_properties: Mapping[str, str] | None = None
+        self,
+        host: str = "trino.opensky-network.org",
+        catalog: str = "minio",
+        schema: str = "osky",
+        auth: Literal["auto", "jwt", "oauth"] = "auto",
+        *,
+        session_properties: Mapping[str, str] | None = None,
     ) -> None:
+        self.host = host
+        self.catalog = catalog
+        self.schema = schema
+        self.auth = auth
         self.session_properties = dict(session_properties or {})
 
     def token(self, **kwargs: Any) -> str | None:
@@ -138,9 +266,9 @@ class Trino(OpenSkyDBAPI):
             self._token = None
             return None
 
-        # take a little margin (one minute)
-        now = pd.Timestamp("now", tz="utc") - pd.Timedelta("1 min")
-        if self._token is not None and self._token["exp"] > now.timestamp():
+        # reuse the token only if still valid for at least another minute
+        soon = pd.Timestamp.now(tz="UTC") + timedelta(minutes=1)
+        if self._token is not None and self._token["exp"] > soon.timestamp():
             _log.info(f"Token still valid until {self._token['exp']}")
             return self._token["access_token"]
 
@@ -158,6 +286,7 @@ class Trino(OpenSkyDBAPI):
         )
 
         if result.status_code in [400, 401]:
+            self._token = None
             msg = "Authentication failing on trino"
             _log.warning(msg)
             return None
@@ -174,14 +303,17 @@ class Trino(OpenSkyDBAPI):
         return payload["access_token"]
 
     def engine(self) -> Engine:
-        token = self.token()
+        use_jwt = self.auth == "jwt" or (
+            self.auth == "auto" and self.host == "trino.opensky-network.org"
+        )
+        token = self.token() if use_jwt else None
         engine = create_engine(
             URL(
-                "trino.opensky-network.org",
+                self.host,
                 port=443,
                 user=trino_username,
-                catalog="minio",
-                schema="osky",
+                catalog=self.catalog,
+                schema=self.schema,
                 source="pyopensky",
             ),
             connect_args=dict(
@@ -190,8 +322,8 @@ class Trino(OpenSkyDBAPI):
                 else OAuth2Authentication(),
                 http_scheme="https",
                 user=self._token["preferred_username"]
-                if self._token is not None
-                else None,
+                if token is not None and self._token is not None
+                else trino_username,
                 # https://github.com/trinodb/trino-python-client/discussions/456
                 legacy_prepared_statements=True,
                 session_properties=self.session_properties.copy(),
@@ -210,7 +342,7 @@ class Trino(OpenSkyDBAPI):
 
     def query(
         self,
-        query: str | TextClause | Select[Any],
+        query: str | TextClause | Select[*tuple[Any, ...]],
         cached: bool = True,
         compress: bool = False,
     ) -> pd.DataFrame:
@@ -226,6 +358,11 @@ class Trino(OpenSkyDBAPI):
         _log.debug("cache-key params repr: %r", params_raw)
         query_str = f"{sql_raw}\n{params_raw}"
         query_str = query_str.replace("\r\n", "\n").replace("\r", "\n")
+        # Old keys cannot identify which endpoint produced the cached rows.
+        # Namespace every endpoint, including production, to avoid reusing
+        # results fetched from another host, catalog or schema.
+        endpoint = (self.host, self.catalog, self.schema)
+        query_str += f"\nendpoint={endpoint!r}"
         if self.session_properties:
             properties = sorted(self.session_properties.items())
             query_str += f"\nsession_properties={properties}"
@@ -250,20 +387,39 @@ class Trino(OpenSkyDBAPI):
             else:
                 cache_file.unlink(missing_ok=True)
 
-        with self.connect().execution_options(**exec_kw) as connect:
-            # There are steps here, that will not appear in the progress bar
-            # but that you can check on https://trino.opensky-network.org/ui/
+        def execute(connect: Connection) -> CursorResult[Any] | DBAPIError:
             try:
-                res = connect.execute(query)
+                return connect.execute(query)
             except DBAPIError as exc:
                 if isinstance(exc.orig, TrinoQueryError):
                     if exc.orig.error_name == "QUERY_QUEUE_FULL":
                         _log.error(limit_resources_msg)
-                        res = exc
-                    else:
-                        raise exc
-                else:
+                        return exc
+                raise exc
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(_terminate_as_exit())
+            connect = stack.enter_context(
+                self.connect().execution_options(**exec_kw)
+            )
+            # There are steps here, that will not appear in the progress bar
+            # but that you can check on https://trino.opensky-network.org/ui/
+            try:
+                res = execute(connect)
+            except (DBAPIError, HttpError) as exc:
+                # HttpError is not a DB-API error: SQLAlchemy lets it through
+                # unwrapped, other errors come wrapped in a DBAPIError
+                cause = exc.orig if isinstance(exc, DBAPIError) else exc
+                if not (isinstance(cause, HttpError) and "401" in str(cause)):
                     raise exc
+                # The token was rejected (expired, revoked, clocks apart):
+                # request a new one and try once more
+                _log.warning("Trino rejected the token, requesting a new one")
+                self._token = None
+                connect = stack.enter_context(
+                    self.connect().execution_options(**exec_kw)
+                )
+                res = execute(connect)
 
             # The point of this error is to limit the traceback to a minimum
             # If we raise the exception inside the try/except, we get a really
@@ -272,7 +428,23 @@ class Trino(OpenSkyDBAPI):
             if isinstance(res, DBAPIError):
                 raise RuntimeError(str(res.orig))
 
-            chunks = list(self.process_result(res))
+            # The query's page on the Trino web interface, with all its details
+            if (cursor := res.cursor) is not None and (
+                query_id := getattr(cursor, "query_id", None)
+            ):
+                tqdm.write(
+                    f"Trino query {query_id}: "
+                    f"https://{self.host}/ui/query.html?{query_id}",
+                    file=sys.stderr,
+                )
+
+            try:
+                chunks = list(self.process_result(res))
+            except BaseException:
+                # Interrupted (Ctrl-C, kill, an error): cancel the query on the
+                # server too, or it runs on there until the end
+                self.cancel(res)
+                raise
             df = pd.concat(chunks) if chunks else pd.DataFrame()
 
         df = df.convert_dtypes(dtype_backend="pyarrow")
@@ -286,54 +458,123 @@ class Trino(OpenSkyDBAPI):
 
         return df
 
+    @staticmethod
+    def cancel(res: CursorResult[Any]) -> None:
+        """Cancel the query behind a result on the Trino server."""
+        cursor = res.cursor
+        if cursor is None:
+            return
+        query_id = getattr(cursor, "query_id", None)
+        try:
+            cursor.cancel()
+        except Exception as exc:  # cancelling is best effort
+            _log.warning(f"Could not cancel Trino query {query_id}: {exc}")
+            return
+        tqdm.write(f"Trino query {query_id}: cancelled", file=sys.stderr)
+
+    @staticmethod
+    def server_status(stats: Mapping[str, Any]) -> str:
+        """A short summary of the statistics Trino sends with each response.
+
+        From the query's page on the Trino web interface: progress, splits,
+        rows and bytes scanned.
+        No estimate of the time left: while results stream, splits only
+        complete as the client downloads their rows, so the progress lags
+        behind and such an estimate is misleading.
+        """
+        size = tqdm.format_sizeof
+        parts = []
+        progress = stats.get("progressPercentage")
+        if progress is not None:
+            parts.append(f"server {progress:.1f}%")
+        if total := stats.get("totalSplits"):
+            done = stats.get("completedSplits", 0)
+            parts.append(f"splits {done:,}/{total:,}")
+        if rows := stats.get("processedRows"):
+            scanned = size(stats.get("processedBytes", 0), "B", 1024)
+            parts.append(f"scanned {size(rows)} rows, {scanned}")
+        return " | ".join(parts)
+
     def process_result(
         self,
         res: CursorResult[Any],
         batch_size: int = 50_000,
     ) -> Iterable[pd.DataFrame]:
-        pool = ThreadPool(processes=1)
-        async_result = pool.apply_async(res.fetchmany, (batch_size,))
-        percentage = 0
+        # close() stops the worker once its fetch returns, without waiting
+        # here: query() must be able to cancel a blocked fetch on interruption.
+        with contextlib.closing(ThreadPool(processes=1)) as pool:
+            async_result = pool.apply_async(res.fetchmany, (batch_size,))
+            percentage = 0.0
+            # Outside a terminal, one update a minute is enough.
+            interval = 0.1 if sys.stderr.isatty() else 60.0
 
-        with tqdm(unit="%", unit_scale=True) as processing_bar:
-            while not async_result.ready():
-                if res.cursor is not None:
-                    processing_bar.set_description(res.cursor.stats["state"])
-                    new_percentage = res.cursor.stats["progressPercentage"]
-                    increment = new_percentage - percentage
-                    percentage = new_percentage
-                    processing_bar.update(increment)
+            def stats() -> Mapping[str, Any]:
+                return getattr(res.cursor, "stats", None) or {}
 
+            with tqdm(
+                total=100,
+                unit="%",
+                mininterval=interval,
+                bar_format=(
+                    "{desc}: {percentage:3.0f}%|{bar}| [{elapsed}{postfix}]"
+                ),
+            ) as processing_bar:
+                while not async_result.ready():
+                    if res.cursor is not None:
+                        current = stats()
+                        processing_bar.set_description(
+                            current.get("state", ""), refresh=False
+                        )
+                        new_percentage = (
+                            current.get("progressPercentage") or 0.0
+                        )
+                        processing_bar.update(new_percentage - percentage)
+                        percentage = new_percentage
+                        processing_bar.set_postfix_str(
+                            self.server_status(current), refresh=False
+                        )
                     time.sleep(0.1)
 
-            if res.cursor is not None:
-                new_percentage = res.cursor.stats["progressPercentage"]
-                increment = new_percentage - percentage
-                percentage = new_percentage
-                processing_bar.set_description(res.cursor.stats["state"])
+                if res.cursor is not None:
+                    current = stats()
+                    new_percentage = current.get("progressPercentage") or 0.0
+                    processing_bar.update(new_percentage - percentage)
+                    processing_bar.set_description(current.get("state", ""))
+                    processing_bar.set_postfix_str(self.server_status(current))
 
-        with tqdm(
-            unit="lines", unit_scale=True, desc="DOWNLOAD"
-        ) as download_bar:
-            sequence_rows = async_result.get()
-            download_bar.update(len(sequence_rows))
-            yield pd.DataFrame.from_records(sequence_rows, columns=res.keys())
-
-            while len(sequence_rows) == batch_size:
-                sequence_rows = res.fetchmany(batch_size)
+            # The download goes on while the server still scans: the server's
+            # progress, next to the rows received, tells how far the query is
+            with tqdm(
+                unit="lines",
+                unit_scale=True,
+                desc="DOWNLOAD",
+                mininterval=interval,
+            ) as download_bar:
+                sequence_rows = async_result.get()
                 download_bar.update(len(sequence_rows))
+                download_bar.set_postfix_str(self.server_status(stats()))
                 yield pd.DataFrame.from_records(
                     sequence_rows, columns=res.keys()
                 )
+
+                while len(sequence_rows) == batch_size:
+                    sequence_rows = res.fetchmany(batch_size)
+                    download_bar.set_postfix_str(
+                        self.server_status(stats()), refresh=False
+                    )
+                    download_bar.update(len(sequence_rows))
+                    yield pd.DataFrame.from_records(
+                        sequence_rows, columns=res.keys()
+                    )
 
     ## Specific queries
 
     def stmt_where_str(
         self,
-        stmt: Select[Any],
+        stmt: Select[*tuple[Any, ...]],
         value: str | list[str] | None,
-        *attr: InstrumentedAttribute[str],
-    ) -> Select[Any]:
+        *attr: InstrumentedAttribute[str] | InstrumentedAttribute[str | None],
+    ) -> Select[*tuple[Any, ...]]:
         if len(attr) == 0:
             return stmt
         if isinstance(value, str):
@@ -516,7 +757,7 @@ class Trino(OpenSkyDBAPI):
         cached: bool = True,
         compress: bool = False,
         limit: int | None = None,
-        selected_columns: tuple[InstrumentedAttribute[Any] | str, ...] = (),
+        selected_columns: tuple[str | SQLColumnExpression[Any], ...] = (),
         **kwargs: Any,
     ) -> pd.DataFrame | None:
         """Get Traffic from the OpenSky Trino database.
@@ -546,8 +787,9 @@ class Trino(OpenSkyDBAPI):
             float** (west, south, east, north);
         :param selected_columns: specify the columns you want to retrieve. When
             empty, use all columns of the StateVectorsData4 table. You may
-            specify column names as strings or schema attributes, including
-            columns from the FlightsData4 table when a flight join is used.
+            specify strings, schema attributes or SQLAlchemy expressions such
+            as labels and functions. Flight-column expressions automatically
+            enable a flight join and are adapted to its bounded subquery.
 
         **Airports**
 
@@ -600,9 +842,8 @@ class Trino(OpenSkyDBAPI):
         airports_params = [airport, departure_airport, arrival_airport]
         count_airports_params = sum(x is not None for x in airports_params)
         conditions = and_(*args) if args else None
-        flight_conditions = conditions is not None and (
-            FlightsData4.__table__
-            in select(1).where(conditions).get_final_froms()
+        flight_conditions = conditions is not None and _requires_flight_join(
+            conditions
         )
         flight_columns = any(
             (
@@ -613,7 +854,7 @@ class Trino(OpenSkyDBAPI):
                 )
             )
             if isinstance(column, str)
-            else column.class_ is FlightsData4
+            else _requires_flight_join(column)
             for column in selected_columns
         )
         flight_query = None
@@ -735,7 +976,7 @@ class Trino(OpenSkyDBAPI):
 
         if conditions is not None:
             if flight_query is not None:
-                conditions = _adapt_flight_conditions(conditions, flight_query)
+                conditions = _adapt_flight_expression(conditions, flight_query)
             stmt = stmt.where(conditions)
 
         stmt = stmt.where(
@@ -764,14 +1005,16 @@ class Trino(OpenSkyDBAPI):
                 transform_column(col) if isinstance(col, str) else col
                 for col in selected_columns
             ]
+            # Let SQLAlchemy normalize ORM descriptors and composed SQL
+            # expressions alike; neither .class_ nor __clause_element__ is
+            # part of every valid projection's interface.
+            projection = list(select(*columns).selected_columns)
             if flight_query is not None:
-                columns = [
-                    ClauseAdapter(flight_query).traverse(
-                        col.__clause_element__()
-                    )
-                    for col in columns
+                projection = [
+                    _adapt_flight_expression(col, flight_query)
+                    for col in projection
                 ]
-            stmt = stmt.with_only_columns(*columns)
+            stmt = stmt.with_only_columns(*projection)
 
         if limit is not None:
             stmt = stmt.limit(limit)
@@ -782,6 +1025,184 @@ class Trino(OpenSkyDBAPI):
             return None
 
         return res
+
+    def _history_query(
+        self,
+        stmt: Select[*tuple[Any, ...]],
+        Table: Type[Base],
+        time_column: InstrumentedAttribute[Any],
+        start: timelike,
+        stop: timelike | None,
+        *,
+        bounds: (str | HasBounds | tuple[float, float, float, float] | None),
+        cached: bool,
+        compress: bool,
+        limit: int | None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ],
+    ) -> pd.DataFrame | None:
+        """Apply source-independent history filters without changing units."""
+        start_ts = to_datetime(start)
+        stop_ts = (
+            to_datetime(stop)
+            if stop is not None
+            else start_ts + pd.Timedelta("1D")
+        )
+        table = Table.__table__
+        stmt = stmt.where(
+            time_column >= start_ts,
+            time_column < stop_ts,
+            table.c.hour >= start_ts.floor("1h"),
+            table.c.hour < stop_ts.ceil("1h"),
+        )
+
+        if bounds is not None:
+            if isinstance(bounds, str):
+                from cartes.osm import Nominatim
+
+                place = Nominatim.search(bounds)
+                if place is None:
+                    raise RuntimeError(f"'{bounds}' not found on Nominatim")
+                bounds = cast(HasBounds, place)
+            if hasattr(bounds, "bounds"):
+                west, south, east, north = getattr(bounds, "bounds")
+            else:
+                assert isinstance(bounds, tuple)
+                west, south, east, north = bounds
+            stmt = stmt.where(
+                table.c.lon >= west,
+                table.c.lon <= east,
+                table.c.lat >= south,
+                table.c.lat <= north,
+            )
+
+        if selected_columns:
+            columns = []
+            for column in selected_columns:
+                if isinstance(column, str):
+                    name = column
+                    if "." in name:
+                        prefix, name = name.split(".", 1)
+                        if prefix != Table.__name__:
+                            raise ValueError(f"Unknown column: {column}")
+                    if name not in table.c:
+                        raise ValueError(f"Unknown column: {column}")
+                    column = table.c[name]
+                columns.append(column)
+            stmt = stmt.with_only_columns(*columns)
+
+        # An accidental reference to another schema must not introduce an
+        # implicit, unbounded cross join. Explicit subqueries remain valid.
+        sources = stmt.get_final_froms()
+        if len(sources) != 1 or not sources[0].is_derived_from(table):
+            raise ValueError(
+                f"Conditions and selected_columns must refer to "
+                f"{Table.__name__}; use query() for joins"
+            )
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        result = self.query(stmt, cached=cached, compress=compress)
+        return None if result.empty else result
+
+    def history_adsc(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: ColumnExpressionArgument[bool],
+        callsign: str | list[str] | None = None,
+        icao24: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ] = (),
+    ) -> pd.DataFrame | None:
+        """Download ADS-C observations from readsb_adsc_sv in stored units.
+
+        The signature follows history(), without receiver or flight-join
+        options. start is inclusive, stop exclusive; stop defaults to one day
+        after start. Both observation time and hourly partitions are bounded.
+        Results are DataFrames, or None when no observations match.
+
+        No unit conversion is performed: velocity is in knots, baroaltitude
+        in feet and vertrate in feet/minute, unlike history()'s SI values.
+        time remains fractional epoch seconds. Callsigns retain stored
+        whitespace; filters do not add ADS-B padding. Bounds use west, south,
+        east, north, a bounds-bearing object, or a Nominatim place name.
+
+        selected_columns accepts names, attributes and SQLAlchemy expressions
+        for ReadsbAdscStateVectors. Additional conditions go through args.
+        The full source payload, including freshness fields such as seen_pos,
+        is available separately with query() and ReadsbAdscState.
+        """
+        stmt = select(ReadsbAdscStateVectors).where(*args)
+        stmt = self.stmt_where_str(
+            stmt, callsign, ReadsbAdscStateVectors.callsign
+        )
+        stmt = self.stmt_where_str(stmt, icao24, ReadsbAdscStateVectors.icao24)
+        return self._history_query(
+            stmt,
+            ReadsbAdscStateVectors,
+            ReadsbAdscStateVectors.time,
+            start,
+            stop,
+            bounds=bounds,
+            cached=cached,
+            compress=compress,
+            limit=limit,
+            selected_columns=selected_columns,
+        )
+
+    def history_mlat(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: ColumnExpressionArgument[bool],
+        icao24: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ] = (),
+    ) -> pd.DataFrame | None:
+        """Download sparse readsb_mlat_sv positions without unit conversion.
+
+        Like history_adsc(), queries use inclusive start, exclusive stop
+        (defaulting to one day later), and bounded hourly partitions. time
+        remains fractional epoch seconds. Returns a DataFrame or None.
+
+        Only time, icao24, lat, lon and hour are available. No altitude,
+        callsign or velocity is synthesized. Bounds, selected_columns and
+        SQLAlchemy conditions follow history_adsc(), using the
+        ReadsbMlatStateVectors model. Receiver and flight-join options are
+        not supported. Query ReadsbMlatState for the source message counter.
+        """
+        stmt = self.stmt_where_str(
+            select(ReadsbMlatStateVectors).where(*args),
+            icao24,
+            ReadsbMlatStateVectors.icao24,
+        )
+        return self._history_query(
+            stmt,
+            ReadsbMlatStateVectors,
+            ReadsbMlatStateVectors.time,
+            start,
+            stop,
+            bounds=bounds,
+            cached=cached,
+            compress=compress,
+            limit=limit,
+            selected_columns=selected_columns,
+        )
 
     def flarm(
         self,
@@ -840,6 +1261,76 @@ class Trino(OpenSkyDBAPI):
 
         return res
 
+    def history_df18(
+        self,
+        start: timelike,
+        stop: timelike | None = None,
+        *args: ColumnExpressionArgument[bool],
+        callsign: str | list[str] | None = None,
+        address: str | list[str] | None = None,
+        control_field: int | Iterable[int] | None = None,
+        message_kind: str | list[str] | None = None,
+        bounds: (
+            str | HasBounds | tuple[float, float, float, float] | None
+        ) = None,
+        cached: bool = True,
+        compress: bool = False,
+        limit: int | None = None,
+        selected_columns: tuple[
+            InstrumentedAttribute[Any] | ColumnElement[Any] | str, ...
+        ] = (),
+    ) -> pd.DataFrame | None:
+        """Download decoded DF18 observations in the units stored in Trino.
+
+        Like history_adsc(), queries bound time and hourly partitions and
+        return a DataFrame or None. start is inclusive, stop exclusive and
+        defaults to one day after start. The time column is mintime, not time.
+        No trajectory reconstruction or unit conversion is performed.
+
+        DF18 includes non-transponder ADS-B, TIS-B and ADS-R. The address
+        filter is deliberately not named icao24: preserve cf and addresstype
+        when interpreting identifiers. Bounds restrict position-bearing rows
+        and exclude observations without coordinates. All message kinds are
+        included unless explicitly filtered.
+
+        address, callsign and message_kind accept strings or lists of strings;
+        single strings support SQL wildcards. control_field accepts an integer
+        or an iterable of integers. Callsign comparisons use the DF18 model's
+        ADS-B padding rules. selected_columns accepts mapped names, attributes
+        and SQLAlchemy expressions for Df18Data4; the default returns every
+        server column, including fields not yet modeled in schema_dev.
+
+        Use Trino() for production or configure the development host. Receiver
+        and flight-join options are not supported. This replaces the
+        unreleased df18_messages() name without a compatibility alias.
+        """
+        from .schema_dev import Df18Data4
+
+        # Keep every server column by default while the model is experimental.
+        stmt = select(literal_column("*")).select_from(Df18Data4).where(*args)
+        stmt = self.stmt_where_str(stmt, callsign, Df18Data4.callsign)
+        stmt = self.stmt_where_str(stmt, address, Df18Data4.address)
+        stmt = self.stmt_where_str(stmt, message_kind, Df18Data4.msgkind)
+        if control_field is not None:
+            values = (
+                [control_field]
+                if isinstance(control_field, int)
+                else list(control_field)
+            )
+            stmt = stmt.where(Df18Data4.cf.in_(values))
+        return self._history_query(
+            stmt,
+            Df18Data4,
+            Df18Data4.mintime,
+            start,
+            stop,
+            bounds=bounds,
+            cached=cached,
+            compress=compress,
+            limit=limit,
+            selected_columns=selected_columns,
+        )
+
     def rawdata(
         self,
         start: timelike,
@@ -856,14 +1347,7 @@ class Trino(OpenSkyDBAPI):
         cached: bool = True,
         compress: bool = False,
         limit: int | None = None,
-        Table: Type[RawTable]
-        | Type[AcasData4]
-        | Type[AllcallRepliesData4]
-        | Type[IdentificationData4]
-        | Type[OperationalStatusData4]
-        | Type[PositionData4]
-        | Type[RollcallRepliesData4]
-        | Type[VelocityData4] = RollcallRepliesData4,
+        Table: RawTable = RollcallRepliesData4,
         extra_columns: tuple[InstrumentedAttribute[Any], ...] = (),
         **kwargs: Any,
     ) -> pd.DataFrame | None:
@@ -944,9 +1428,8 @@ class Trino(OpenSkyDBAPI):
         airports_params = [airport, departure_airport, arrival_airport]
         count_airports_params = sum(x is not None for x in airports_params)
         conditions = and_(*args) if args else None
-        flight_conditions = conditions is not None and (
-            FlightsData4.__table__
-            in select(1).where(conditions).get_final_froms()
+        flight_conditions = conditions is not None and _requires_flight_join(
+            conditions
         )
         has_flights = (
             count_airports_params > 0
@@ -970,7 +1453,7 @@ class Trino(OpenSkyDBAPI):
         stmt = None
         if sum(only_one_valid) == 0:
             stmt = (
-                select(Table)
+                select(Table.__table__)
                 .with_only_columns(
                     Table.mintime,
                     Table.rawmsg,
@@ -1025,7 +1508,7 @@ class Trino(OpenSkyDBAPI):
             flight_query = flight_table.subquery()
             fd4 = aliased(FlightsData4, alias=flight_query, adapt_on_names=True)
             stmt = (
-                select(Table)
+                select(Table.__table__)
                 .join(flight_query, (Table.icao24 == fd4.icao24))
                 .where(
                     Table.mintime >= fd4.firstseen,
@@ -1079,7 +1562,7 @@ class Trino(OpenSkyDBAPI):
             flight_query = flight_table.subquery()
             fd4 = aliased(FlightsData4, alias=flight_query, adapt_on_names=True)
             stmt = (
-                select(Table)
+                select(Table.__table__)
                 .join(flight_query, (Table.icao24 == fd4.icao24))
                 .where(
                     Table.mintime >= fd4.firstseen,
@@ -1098,7 +1581,7 @@ class Trino(OpenSkyDBAPI):
                 )
             )
             if conditions is not None:
-                conditions = _adapt_flight_conditions(conditions, flight_query)
+                conditions = _adapt_flight_expression(conditions, flight_query)
         if conditions is not None:
             stmt = stmt.where(conditions)
 

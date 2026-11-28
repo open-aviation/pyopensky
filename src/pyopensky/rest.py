@@ -200,8 +200,7 @@ class REST:
 
         bounds parameter can be a shape or a tuple of float.
 
-        Official documentation
-        ----------------------
+        **Official documentation**
 
         Limitations for anonymous (unauthenticated) users
 
@@ -219,12 +218,12 @@ class REST:
         to access the API. The rate limitations for OpenSky users are:
 
         - OpenSky users can retrieve data of up to 1 hour in the past. If the
-        time parameter has a value t < now-3600 the API will return
-        400 Bad Request.
+          time parameter has a value t < now-3600 the API will return
+          400 Bad Request.
 
         - OpenSky users can retrieve data with a time resolution of 5 seconds.
-        That means, if the time parameter was set to t , the API will return
-        state vectors for time t-(t mod 5).
+          That means, if the time parameter was set to t , the API will return
+          state vectors for time t-(t mod 5).
 
         """
 
@@ -272,8 +271,7 @@ class REST:
     def tracks(self, icao24: str, ts: timelike | None = None) -> pd.DataFrame:
         """Returns a Flight corresponding to a given aircraft.
 
-        Official documentation
-        ----------------------
+        **Official documentation**
 
         Retrieve the trajectory for a certain aircraft at a given time. The
         trajectory is a list of waypoints containing position, barometric
@@ -285,15 +283,15 @@ class REST:
         available state vectors given the following set of rules:
 
         - The first point is set immediately after the the aircraft`s expected
-        departure, or after the network received the first position when the
-        aircraft entered its reception range.
+          departure, or after the network received the first position when the
+          aircraft entered its reception range.
         - The last point is set right before the aircraft`s expected arrival, or
-        the aircraft left the networks reception range.
+          the aircraft left the networks reception range.
         - There is a waypoint at least every 15 minutes when the aircraft is
-        in-flight.
+          in-flight.
         - A waypoint is added if the aircraft changes its track more than 2.5°.
         - A waypoint is added if the aircraft changes altitude by more than 100m
-        (~330ft).
+          (~330ft).
         - A waypoint is added if the on-ground state changes.
 
         Tracks are strongly related to flights. Internally, we compute flights
@@ -349,8 +347,7 @@ class REST:
     ) -> pd.DataFrame:
         """Returns a flight table associated to an aircraft.
 
-        Official documentation
-        ----------------------
+        **Official documentation**
 
         This API call retrieves flights for a particular aircraft within a
         certain time interval. Resulting flights departed and arrived within
@@ -360,12 +357,12 @@ class REST:
         """
 
         if begin is None:
-            begin_ts = pd.Timestamp("now", tz="utc").floor("1d")
+            begin_ts = pd.Timestamp.now(tz="UTC").normalize()
         else:
             begin_ts = to_datetime(begin)
 
         if end is None:
-            end_ts = begin_ts + pd.Timedelta("1d")
+            end_ts = begin_ts + timedelta(days=1)
         else:
             end_ts = to_datetime(end)
 
@@ -399,7 +396,7 @@ class REST:
 
     def sensors(self, day: timelike | None = None) -> set[str]:
         """The set of sensors serials you own (require authentication)."""
-        today = pd.Timestamp("now", tz="utc").floor("1d")
+        today = pd.Timestamp.now(tz="UTC").normalize()
         if day is not None:
             today = to_datetime(day)
         json = self.get(
@@ -446,8 +443,7 @@ class REST:
         By default, returns the current table. Otherwise, you may enter a
         specific date (as a string, as an epoch or as a datetime)
 
-        Official documentation
-        ----------------------
+        **Official documentation**
 
         Retrieve flights for a certain airport which arrived within a given time
         interval [begin, end]. If no flights are found for the given period,
@@ -505,8 +501,7 @@ class REST:
         By default, returns the current table. Otherwise, you may enter a
         specific date (as a string, as an epoch or as a datetime)
 
-        Official documentation
-        ----------------------
+        **Official documentation**
 
         Retrieve flights for a certain airport which departed within a given
         time interval [begin, end]. If no flights are found for the given
@@ -520,7 +515,7 @@ class REST:
         end_ts = (
             to_datetime(end)
             if end is not None
-            else cast(pd.Timestamp, begin_ts + timedelta(days=1))
+            else begin_ts + timedelta(days=1)
         )
 
         json = self.get(

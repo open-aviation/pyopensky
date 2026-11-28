@@ -2,12 +2,12 @@
 
 ## Setup commands
 
-- Run `uv sync --dev --extra rs1090 --extra cartes`
+- Run `uv sync --dev --extra rs1090 --extra cartes --extra pymodes`
 
 ## Coding style
 
 - Run `uv run ruff check` and `uv run ruff format` to check and format code
-- Run `uv run ty check src/ tests/` to check types
+- Run `uv run ty check --error-on-warning src/ tests/` to check types
 
 ## Documentation commands
 
