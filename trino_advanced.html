@@ -104,6 +104,11 @@
   <section id="advanced-trino-queries">
 <h1>Advanced Trino queries<a class="headerlink" href="#advanced-trino-queries" title="Link to this heading"></a></h1>
 <p>This section demonstrates advanced query patterns for working with the OpenSky Trino database.</p>
+<p>Before constructing custom SQL or subqueries, agents should read the
+<a class="reference external" href="https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md">querying skill</a>
+and its required-key reference. Prefer the provided functions: they already
+bound time/hour (day for flights) and cache results by default. Only custom
+scans, including independent inner scans, need manually supplied bounds.</p>
 <section id="using-schema-objects-with-sqlalchemy">
 <h2>Using schema objects with SQLAlchemy<a class="headerlink" href="#using-schema-objects-with-sqlalchemy" title="Link to this heading"></a></h2>
 <p>PyOpenSky provides schema classes for all Trino tables. You can use SQLAlchemy’s query builder for complex queries:</p>

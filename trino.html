@@ -57,6 +57,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#pyopensky.trino.Trino.history_adsc"><code class="docutils literal notranslate"><span class="pre">Trino.history_adsc()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#pyopensky.trino.Trino.history_df18"><code class="docutils literal notranslate"><span class="pre">Trino.history_df18()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#pyopensky.trino.Trino.history_mlat"><code class="docutils literal notranslate"><span class="pre">Trino.history_mlat()</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#pyopensky.trino.Trino.query"><code class="docutils literal notranslate"><span class="pre">Trino.query()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#pyopensky.trino.Trino.rawdata"><code class="docutils literal notranslate"><span class="pre">Trino.rawdata()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#pyopensky.trino.Trino.server_status"><code class="docutils literal notranslate"><span class="pre">Trino.server_status()</span></code></a></li>
 </ul>
@@ -93,6 +94,11 @@
              
   <section id="the-trino-database">
 <h1>The Trino database<a class="headerlink" href="#the-trino-database" title="Link to this heading"></a></h1>
+<p>Agents writing queries should first read the repository’s
+<a class="reference external" href="https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md">querying skill</a>
+and its Markdown references. The provided functions already apply time and
+partition bounds (usually <code class="docutils literal notranslate"><span class="pre">hour</span></code>, <code class="docutils literal notranslate"><span class="pre">day</span></code> for flights). Keep <code class="docutils literal notranslate"><span class="pre">cached=True</span></code>;
+use traffic for post-download processing. Custom SQL needs its own bounds.</p>
 <dl class="py class">
 <dt class="sig sig-object py" id="pyopensky.trino.Trino">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">pyopensky.trino.</span></span><span class="sig-name descname"><span class="pre">Trino</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">host</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'trino.opensky-network.org'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">catalog</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'minio'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">schema</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'osky'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">auth</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">session_properties</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#pyopensky.trino.Trino" title="Link to this definition"></a></dt>
@@ -104,6 +110,12 @@ access the development service. Other catalogs and schemas can also be
 selected. Authentication defaults to JWT with an OAuth fallback on the
 production host, and OAuth on other hosts. Use <code class="docutils literal notranslate"><span class="pre">auth</span></code> to override this.</p>
 <p>Result caches are isolated by host, catalog and schema.</p>
+<p>Before constructing queries, read <code class="docutils literal notranslate"><span class="pre">.agents/skills/pyopensky/SKILL.md</span></code>:
+<a class="reference external" href="https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md">https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md</a>
+Prefer the provided functions: they already apply time/hour bounds (day
+for flights). Keep cached=True; almost never set it to False. Only custom
+scans need manually supplied time AND partition predicates, including
+independent inner scans. Use traffic for post-download processing.</p>
 <p>All methods return standard structures. When calls are made from the traffic
 library, they return advanced structures.</p>
 <dl class="field-list simple">
@@ -198,6 +210,12 @@ to load.</p></li>
 <dt class="sig sig-object py" id="pyopensky.trino.Trino.history">
 <span class="sig-name descname"><span class="pre">history</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">start</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stop</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">args</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">callsign</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">icao24</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">serials</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bounds</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">departure_airport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">arrival_airport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">airport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">routes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">time_buffer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cached</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">compress</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">limit</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">selected_columns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#pyopensky.trino.Trino.history" title="Link to this definition"></a></dt>
 <dd><p>Get Traffic from the OpenSky Trino database.</p>
+<p>Before constructing queries, read <code class="docutils literal notranslate"><span class="pre">.agents/skills/pyopensky/SKILL.md</span></code>:
+<a class="reference external" href="https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md">https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md</a>
+This function already supplies state-vector time/hour and joined-flight
+day bounds. Only independent/custom inner scans need their own bounds.
+Keep cached=True and normally keep the default result columns.
+Use traffic for trajectory postprocessing after download.</p>
 <p>You may pass requests based on time ranges, callsigns, aircraft, areas,
 serial numbers for receivers, or airports of departure or arrival.</p>
 <p>The method builds appropriate SQL requests, caches results and formats
@@ -360,9 +378,35 @@ not supported. Query ReadsbMlatState for the source message counter.</p>
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="pyopensky.trino.Trino.query">
+<span class="sig-name descname"><span class="pre">query</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">query</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cached</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">compress</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#pyopensky.trino.Trino.query" title="Link to this definition"></a></dt>
+<dd><p>Execute a query using the existing transport, lifecycle and cache.</p>
+<p>Prefer the bounded convenience methods when they express the request.
+This method does NOT add time or partition predicates to custom SQL:
+each outer/independent inner scan needs its own appropriate bounds.
+Aircraft or geographic filters and LIMIT do not replace partition keys.</p>
+<p>Before constructing custom queries, read
+<code class="docutils literal notranslate"><span class="pre">.agents/skills/pyopensky/SKILL.md</span></code> and its Markdown references:
+<a class="reference external" href="https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md">https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md</a>
+Keep cached=True; cached=False can delete an existing result and
+force a fresh query. Use traffic for post-download processing.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://pandas.pydata.org/pandas-docs/dev/reference/api/pandas.DataFrame.html#pandas.DataFrame" title="(in pandas v3.2)"><code class="xref py py-class docutils literal notranslate"><span class="pre">DataFrame</span></code></a></span></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="pyopensky.trino.Trino.rawdata">
 <span class="sig-name descname"><span class="pre">rawdata</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">start</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stop</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">*args</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">icao24</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">serials</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bounds</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">callsign</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">departure_airport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">arrival_airport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">airport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">routes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cached</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">compress</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">limit</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">Table</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;class</span> <span class="pre">'pyopensky.schema.RollcallRepliesData4'&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">extra_columns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">**kwargs</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#pyopensky.trino.Trino.rawdata" title="Link to this definition"></a></dt>
 <dd><p>Get raw message from the OpenSky Trino database.</p>
+<p>Before constructing queries, read <code class="docutils literal notranslate"><span class="pre">.agents/skills/pyopensky/SKILL.md</span></code>:
+<a class="reference external" href="https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md">https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md</a>
+This function already supplies mintime/hour and joined-flight day
+bounds; independent/custom inner scans need their own predicates.
+Keep cached=True and reuse supported decoders, then use traffic
+for postprocessing after download.</p>
 <p>You may pass requests based on time ranges, callsigns, aircraft, areas,
 serial numbers for receivers, or airports of departure or arrival.</p>
 <p>The method builds appropriate SQL requests, caches results and formats
