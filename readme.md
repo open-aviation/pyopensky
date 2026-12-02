@@ -33,18 +33,6 @@ The library is also available on conda-forge, although this approach is no longe
 conda install -c conda-forge pyopensky
 ```
 
-## Agent workflows
-
-Before writing queries, read the [querying skill](.agents/skills/pyopensky/SKILL.md).
-Before modifying the library, also read the [developer skill](.agents/skills/pyopensky-dev/SKILL.md).
-The provided functions already apply time/partition bounds (usually `hour`,
-`day` for flights). Keep `cached=True`; supply your own bounds only for custom
-scans. Use [traffic](https://traffic-viz.github.io/) for postprocessing.
-The agent-facing Markdown references stay with the skills in the repository,
-not on the documentation site. Without a checkout, fetch the
-[skills and references](https://github.com/open-aviation/pyopensky/tree/master/.agents/skills)
-from the appropriate revision; check installed capabilities.
-
 ## Credentials
 
 Access to the OpenSky Network historical database requires authentication. See details in the [documentation](https://open-aviation.github.io/pyopensky/credentials.html) on how to:
@@ -162,3 +150,34 @@ benchmarking query performance.
 
 > [!IMPORTANT]
 > Refer to the [documentation](https://mode-s.org/pyopensky) for advanced usage and parameter details.
+
+## AI usage policy
+
+We welcome using AI (e.g. LLMs) as an aid to programming.
+
+However, contributors are responsible for understanding any code/documentation
+submitted to this repository.
+
+When opening an issue or pull request, describe it in your own words. Avoid
+[slop grenades](https://noslopgrenade.com/). If you wish to include context from
+an interaction with AI, put it under an
+[HTML `<details>` block](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details).
+
+If you wish to persist useful information for agents (for example, `SKILL.md`),
+put it under [`.agents/`](.agents/). The root [agents.md](agents.md) is only a
+short routing file. Files under `.agents/` are assumed to be entirely
+AI-generated and not intended for humans to read.
+
+All content aside from `.agents/` will be read and maintained by humans.
+
+## Agent workflows
+
+Before writing queries, read the [querying skill](.agents/skills/pyopensky/SKILL.md).
+Before modifying the library, also read the [developer skill](.agents/skills/pyopensky-dev/SKILL.md).
+The provided functions already apply time/partition bounds (usually `hour`,
+`day` for flights). Keep `cached=True`; supply your own bounds only for custom
+scans. Use [traffic](https://traffic-viz.github.io/) for postprocessing.
+The agent-facing Markdown references stay with the skills in the repository,
+not on the documentation site. Without a checkout, fetch the
+[skills and references](https://github.com/open-aviation/pyopensky/tree/master/.agents/skills)
+from the appropriate revision; check installed capabilities.
