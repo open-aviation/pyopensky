@@ -31,7 +31,8 @@ from pyopensky.schema import StateVectorsData4 as SV
 from pyopensky.trino import Trino
 
 data = Trino().history(
-    "2025-04-07 07:40", "2025-04-07 07:43",
+    "2025-04-07 07:40",
+    "2025-04-07 07:43",
     SV.onground == False,
     icao24="38ed1b",
 )
