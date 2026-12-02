@@ -2142,7 +2142,7 @@ wheels = [
 
 [[package]]
 name = "pyopensky"
-version = "2.19"
+version = "2.20"
 source = { editable = "." }
 dependencies = [
     { name = "appdirs" },
