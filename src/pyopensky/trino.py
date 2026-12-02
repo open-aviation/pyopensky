@@ -231,6 +231,13 @@ class Trino(OpenSkyDBAPI):
 
     Result caches are isolated by host, catalog and schema.
 
+    Before constructing queries, read ``.agents/skills/pyopensky/SKILL.md``:
+    https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md
+    Prefer the provided functions: they already apply time/hour bounds (day
+    for flights). Keep cached=True; almost never set it to False. Only custom
+    scans need manually supplied time AND partition predicates, including
+    independent inner scans. Use traffic for post-download processing.
+
     All methods return standard structures. When calls are made from the traffic
     library, they return advanced structures.
 
@@ -346,6 +353,19 @@ class Trino(OpenSkyDBAPI):
         cached: bool = True,
         compress: bool = False,
     ) -> pd.DataFrame:
+        """Execute a query using the existing transport, lifecycle and cache.
+
+        Prefer the bounded convenience methods when they express the request.
+        This method does NOT add time or partition predicates to custom SQL:
+        each outer/independent inner scan needs its own appropriate bounds.
+        Aircraft or geographic filters and LIMIT do not replace partition keys.
+
+        Before constructing custom queries, read
+        ``.agents/skills/pyopensky/SKILL.md`` and its Markdown references:
+        https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md
+        Keep cached=True; cached=False can delete an existing result and
+        force a fresh query. Use traffic for post-download processing.
+        """
         exec_kw = dict(stream_results=True)
 
         if isinstance(query, str):
@@ -761,6 +781,13 @@ class Trino(OpenSkyDBAPI):
         **kwargs: Any,
     ) -> pd.DataFrame | None:
         """Get Traffic from the OpenSky Trino database.
+
+        Before constructing queries, read ``.agents/skills/pyopensky/SKILL.md``:
+        https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md
+        This function already supplies state-vector time/hour and joined-flight
+        day bounds. Only independent/custom inner scans need their own bounds.
+        Keep cached=True and normally keep the default result columns.
+        Use traffic for trajectory postprocessing after download.
 
         You may pass requests based on time ranges, callsigns, aircraft, areas,
         serial numbers for receivers, or airports of departure or arrival.
@@ -1352,6 +1379,13 @@ class Trino(OpenSkyDBAPI):
         **kwargs: Any,
     ) -> pd.DataFrame | None:
         """Get raw message from the OpenSky Trino database.
+
+        Before constructing queries, read ``.agents/skills/pyopensky/SKILL.md``:
+        https://github.com/open-aviation/pyopensky/blob/master/.agents/skills/pyopensky/SKILL.md
+        This function already supplies mintime/hour and joined-flight day
+        bounds; independent/custom inner scans need their own predicates.
+        Keep cached=True and reuse supported decoders, then use traffic
+        for postprocessing after download.
 
         You may pass requests based on time ranges, callsigns, aircraft, areas,
         serial numbers for receivers, or airports of departure or arrival.

@@ -33,6 +33,18 @@ The library is also available on conda-forge, although this approach is no longe
 conda install -c conda-forge pyopensky
 ```
 
+## Agent workflows
+
+Before writing queries, read the [querying skill](.agents/skills/pyopensky/SKILL.md).
+Before modifying the library, also read the [developer skill](.agents/skills/pyopensky-dev/SKILL.md).
+The provided functions already apply time/partition bounds (usually `hour`,
+`day` for flights). Keep `cached=True`; supply your own bounds only for custom
+scans. Use [traffic](https://traffic-viz.github.io/) for postprocessing.
+The agent-facing Markdown references stay with the skills in the repository,
+not on the documentation site. Without a checkout, fetch the
+[skills and references](https://github.com/open-aviation/pyopensky/tree/master/.agents/skills)
+from the appropriate revision; check installed capabilities.
+
 ## Credentials
 
 Access to the OpenSky Network historical database requires authentication. See details in the [documentation](https://open-aviation.github.io/pyopensky/credentials.html) on how to:

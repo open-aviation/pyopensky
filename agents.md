@@ -1,21 +1,18 @@
 # Agent development guide
 
-## Setup commands
+## Read the applicable skill
 
-- Run `uv sync --dev --extra rs1090 --extra cartes --extra pymodes`
+- Writing or running queries: `.agents/skills/pyopensky/SKILL.md`.
+- Changing library code, schemas, tests or CI: also read
+  `.agents/skills/pyopensky-dev/SKILL.md`.
+- Post-download trajectory processing: use traffic and its Agent Skill.
 
-## Coding style
+Setup commands, validation procedures and query conventions belong in the
+skills and their references, not in this routing file.
 
-- Run `uv run ruff check` and `uv run ruff format` to check and format code
-- Run `uv run ty check --error-on-warning src/ tests/` to check types
+## Repository rules
 
-## Documentation commands
-
-- Build documentation: run `uv run make html` from the docs/ folder
-- Only capitalize the first letter of the titles and headings, unless there are proper nouns
-
-## Commit rules
-
-- **NEVER COMMIT ANYTHING WITHOUT EXPLICIT APPROVAL**: encourage the developer to check the code before committing
-- **DO NOT COMMIT DIRECTLY TO THE MAIN BRANCH**
-- Create a feature branch from main for your changes
+- Never commit, push, merge or release without explicit approval.
+- Work on a feature branch; never commit directly to main/master.
+- Preserve unrelated changes, credentials, raw data and local analysis files.
+- In documentation headings, capitalize only the first letter and proper nouns.
