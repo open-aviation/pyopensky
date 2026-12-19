@@ -83,6 +83,7 @@ jobs:
           - "3.12"
           - "3.13"
           - "3.14"
+          - "3.15"
           # Free-threaded Python needs separate optional-decoder validation.
           # - "3.14t"
         include:
